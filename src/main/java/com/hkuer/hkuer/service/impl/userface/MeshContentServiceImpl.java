@@ -5,6 +5,7 @@ import com.hkuer.hkuer.entity.DTO.*;
 import com.hkuer.hkuer.entity.VO.MeshPage;
 import com.hkuer.hkuer.entity.PO.User;
 import com.hkuer.hkuer.mapper.userface.*;
+import com.hkuer.hkuer.messaging.InteractionCacheService;
 import com.hkuer.hkuer.service.userface.*;
 import com.hkuer.hkuer.exception.BusinessException;
 import com.hkuer.hkuer.utils.*;
@@ -18,6 +19,7 @@ import java.util.*;
 
 @Service @RequiredArgsConstructor
 public class MeshContentServiceImpl implements MeshContentService {
+    private final com.hkuer.hkuer.moderation.PostSubmissionService submissions;
     private final MeshContentMapper mapper;
     private final UserMapper userMapper;
     private final PostService postService;
@@ -29,6 +31,7 @@ public class MeshContentServiceImpl implements MeshContentService {
     private final AttachmentMapper attachments;
     private final OssService storage;
     private final MeshCourseMapper courseMapper;
+    private final InteractionCacheService interactionCache;
     private void checkPage(String page){if(!"app-guide".equals(page))throw new BusinessException("404","页面不存在");}
     public Map<String,Object> pageFeedback(String page){checkPage(page);var result=mapper.pageFeedback(page,UserContext.getCurrentUserId());result.put("helpful",((Number)result.get("helpful")).intValue()>0);return result;}
     @Transactional public void pageFeedback(String page,boolean helpful){checkPage(page);String user=actor();if(helpful)mapper.addPageFeedback(page,user);else mapper.removePageFeedback(page,user);}
@@ -36,11 +39,13 @@ public class MeshContentServiceImpl implements MeshContentService {
     public MeshPage<Map<String,Object>> feed(String kind,String keyword,String tag,String category,String author,String region,Long courseId,String sort,int current,int size) {
         current=Math.max(1,Math.min(current,10000));size=Math.max(1,Math.min(size,50));
         var rows=mapper.feed(kind,keyword,tag,category,author,region,courseId,UserContext.getCurrentUserId(),sort,size,(current-1)*size);
+        fillPostStates(rows);
         rows.forEach(this::prepare);
         return new MeshPage<>(rows,mapper.count(kind,keyword,tag,category,author,region,courseId),current,size);
     }
     public Map<String,Object> detail(long id) {
         var row=visible(id);
+        fillPostStates(List.of(row));
         if(((Number)row.get("status")).intValue()==1)views.incrementViewCountAsync(id,UserContext.getCurrentUserId());
         prepare(row);
         return row;
@@ -51,6 +56,14 @@ public class MeshContentServiceImpl implements MeshContentService {
         return row;
     }
     private boolean isAdmin(){String id=UserContext.getCurrentUserId(); User u=id==null?null:userMapper.selectById(id);return u!=null && Integer.valueOf(1).equals(u.getUsertype());}
+    private void fillPostStates(List<Map<String,Object>> rows) {
+        var states=interactionCache.postStates(UserContext.getCurrentUserId(),
+                rows.stream().map(row -> Long.valueOf(row.get("id").toString())).toList());
+        for(var row:rows) {
+            var state=states.get(Long.valueOf(row.get("id").toString()));
+            row.put("liked",state.liked());row.put("favorited",state.favorited());
+        }
+    }
     public String actor(){String user=UserContext.getCurrentUserId();if(user==null)throw new BusinessException("401","请先登录");if(muteService.isMuted(user))throw new BusinessException("403","禁言期间暂不能发布内容");return user;}
     private void prepare(Map<String,Object> row) {
         for(String field:List.of("images","tags","roomTypes","habits")) {
@@ -98,40 +111,49 @@ public class MeshContentServiceImpl implements MeshContentService {
         var post=new PostInsertRequest();post.setTitle(r.getTitle().trim());
         // Use the existing sanitizer, moderation, attachment activation and payment/appeal status.
         post.setContent(Objects.toString(r.getContent(),"")+r.getImages().stream().map(url -> "<img src=\""+url+"\" />").reduce("",String::concat));
+        post.setContentVersion(r.getContentVersion());
         post.setBoardName(Map.of("qa","问答","job","求职","life","生活","market","二手","rental","租房").get(r.getKind()));
         return post;
     }
     @Transactional public Result create(MeshContentRequest r) {
         actor();validate(r);
+        Result replay=submissions.replay("MESH",r.getRequestKey(),r);
+        if(replay!=null){replay.setData(replay.getData().toString());return replay;}
         Result result=postService.insertPost(postRequest(r));
-        if(!Set.of("200","3000").contains(result.getCode())) return result;
+        if(!Set.of("200","3000","3001").contains(result.getCode())) return result;
         long id=((Number)result.getData()).longValue();
         try {mapper.insertMeta(id,r,json.writeValueAsString(r.getImages()),json.writeValueAsString(r.getTags()));
             if("market".equals(r.getKind()))mapper.market(id,r);
             if("rental".equals(r.getKind()))mapper.rental(id,r,json.writeValueAsString(r.getRoomTypes()),json.writeValueAsString(r.getHabits()));
         }
         catch(com.fasterxml.jackson.core.JsonProcessingException e){throw new IllegalStateException(e);}
+        submissions.complete("MESH",r.getRequestKey(),result);
         result.setData(Long.toString(id));return result;
     }
     public Map<String,Object> editable(long id) {
         String user=actor();var row=visible(id);
         if(!user.equals(row.get("authorId")))throw new BusinessException("403","只能编辑自己发布的内容");
         int status=((Number)row.get("status")).intValue();
-        if(status!=1&&status!=3)throw new BusinessException("403","已下架的内容不能编辑");
+        if(!Set.of(1,3,4,5).contains(status))throw new BusinessException("403","已下架的内容不能编辑");
         var body=Jsoup.parseBodyFragment(Objects.toString(row.get("content"),""));
         body.outputSettings().prettyPrint(false);body.select("img").remove();
-        row.put("content",body.body().html());prepare(row);return row;
+        row.put("content",body.body().html());fillPostStates(List.of(row));prepare(row);return row;
     }
     @Transactional public Result update(long id,MeshContentRequest r) {
+        actor();
+        if(r==null)throw new BusinessException("400","内容不能为空");
+        Result replay=submissions.replay("EDIT",r.getRequestKey(),java.util.Map.of("id",id,"request",r));
+        if(replay!=null){replay.setData(replay.getData().toString());return replay;}
         var original=editable(id);
         if(r==null||!Objects.equals(original.get("kind"),r.getKind()))throw new BusinessException("400","编辑不能更改内容板块");
         validate(r);Result result=postService.updatePost(id,postRequest(r));
-        if(!Set.of("200","3000").contains(result.getCode()))return result;
+        if(!Set.of("200","3000","3001").contains(result.getCode()))return result;
         try {
             mapper.updateMeta(id,r,json.writeValueAsString(r.getImages()),json.writeValueAsString(r.getTags()));
             if("market".equals(r.getKind()))mapper.updateMarket(id,r);
             if("rental".equals(r.getKind()))mapper.updateRental(id,r,json.writeValueAsString(r.getRoomTypes()),json.writeValueAsString(r.getHabits()));
         } catch(com.fasterxml.jackson.core.JsonProcessingException e){throw new IllegalStateException(e);}
+        submissions.complete("EDIT",r.getRequestKey(),result);
         result.setData(Long.toString(id));return result;
     }
     public List<Map<String,Object>> answers(long id) {
@@ -186,10 +208,11 @@ public class MeshContentServiceImpl implements MeshContentService {
             List<?> habits=(List<?>)listing.get("habits"),other=(List<?>)candidate.get("habits");if(!habits.isEmpty()&&!other.isEmpty()){possible+=30;long common=habits.stream().filter(other::contains).count();score+=(int)(30*common/Math.max(habits.size(),other.size()));if(common>0)reasons.add("有 "+common+" 项共同生活习惯");}
             candidate.put("matchScore",possible==0?null:Math.round(score*100f/possible));candidate.put("matchReasons",reasons);result.add(candidate);
         }
-        result.sort(Comparator.comparingInt((Map<String,Object> row)->row.get("matchScore") instanceof Number n?n.intValue():-1).reversed());return result.stream().limit(6).toList();
+        result.sort(Comparator.comparingInt((Map<String,Object> row)->row.get("matchScore") instanceof Number n?n.intValue():-1).reversed());
+        var matches=result.stream().limit(6).toList();fillPostStates(matches);return matches;
     }
     private void checkLength(String value,int max){if(value!=null&&value.length()>max)throw new BusinessException("400","字段长度超过限制 "+max);}
     private void money(java.math.BigDecimal amount){if(amount!=null&&(amount.signum()<0||amount.compareTo(new java.math.BigDecimal("99999999.99"))>0||amount.scale()>2))throw new BusinessException("400","金额不符合要求");}
     @Transactional public void status(long id,String status){String user=actor();var item=visible(id);if(!user.equals(item.get("authorId"))&&!isAdmin())throw new BusinessException("403","仅发布者可以修改状态");String kind=item.get("kind").toString();if(kind.equals("market")&&Set.of("selling","reserved","sold").contains(status))mapper.marketStatus(id,status);else if(kind.equals("rental")&&Set.of("active","closed").contains(status))mapper.rentalStatus(id,status);else throw new BusinessException("400","无效状态");}
-    @Transactional public List<Result> batch(List<MeshContentRequest> requests,String requestKey){String user=actor();String key=requestKey==null?UUID.randomUUID().toString():requestKey;if(!key.matches("[a-zA-Z0-9-]{8,64}"))throw new BusinessException("400","无效批次标识");String hash;try{hash=java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(json.writeValueAsBytes(requests)));}catch(Exception e){throw new IllegalStateException(e);}mapper.beginBatch(user,key,hash);var batch=mapper.lockBatch(user,key);if(!hash.equals(batch.get("hash")))throw new BusinessException("409","该批次已用于其他内容");if(batch.get("result")!=null){try{return json.readValue(batch.get("result").toString(),new com.fasterxml.jackson.core.type.TypeReference<List<Result>>(){});}catch(Exception e){throw new IllegalStateException(e);}}if(requests==null||requests.isEmpty()||requests.size()>20)throw new BusinessException("400","每批可发布 1–20 件商品");List<Result> results=new ArrayList<>();for(var r:requests){r.setKind("market");var result=create(r);if(!Set.of("200","3000").contains(result.getCode()))throw new BusinessException(result.getCode(),result.getMsg());results.add(result);}try{mapper.finishBatch(user,key,json.writeValueAsString(results));}catch(Exception e){throw new IllegalStateException(e);}return results;}
+    @Transactional public List<Result> batch(List<MeshContentRequest> requests,String requestKey){String user=actor();String key=requestKey==null?UUID.randomUUID().toString():requestKey;if(!key.matches("[a-zA-Z0-9-]{8,64}"))throw new BusinessException("400","无效批次标识");String hash;try{hash=java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(json.writeValueAsBytes(requests)));}catch(Exception e){throw new IllegalStateException(e);}mapper.beginBatch(user,key,hash);var batch=mapper.lockBatch(user,key);if(!hash.equals(batch.get("hash")))throw new BusinessException("409","该批次已用于其他内容");if(batch.get("result")!=null){try{return json.readValue(batch.get("result").toString(),new com.fasterxml.jackson.core.type.TypeReference<List<Result>>(){});}catch(Exception e){throw new IllegalStateException(e);}}if(requests==null||requests.isEmpty()||requests.size()>20)throw new BusinessException("400","每批可发布 1–20 件商品");List<Result> results=new ArrayList<>();for(var r:requests){r.setKind("market");var result=create(r);if(!Set.of("200","3000","3001").contains(result.getCode()))throw new BusinessException(result.getCode(),result.getMsg());results.add(result);}try{mapper.finishBatch(user,key,json.writeValueAsString(results));}catch(Exception e){throw new IllegalStateException(e);}return results;}
 }

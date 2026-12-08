@@ -28,7 +28,7 @@ public interface MeshContentMapper {
         <if test="author != null and author != ''">AND p.author_id=#{author} AND m.anonymous=false</if>
         """;
     String COLUMNS="""
-        SELECT CAST(p.id AS CHAR) id,p.title,c.content_md content,p.status,p.created_at createdAt,p.author_id authorId,
+        SELECT CAST(p.id AS CHAR) id,p.title,p.content_version contentVersion,c.content_md content,p.status,p.created_at createdAt,p.author_id authorId,
         u.nickname authorName,u.avatar authorAvatar,p.like_num likeCount,p.fav_num favoriteCount,p.view_count viewCount,
         m.kind,m.category,m.anonymous,m.images,m.tags,m.region,m.rating,m.company,m.role,CAST(m.course_id AS CHAR) courseId,
         (SELECT price FROM market_item i WHERE i.post_id=p.id) price,
@@ -51,8 +51,6 @@ public interface MeshContentMapper {
         (SELECT COUNT(*) FROM answer a WHERE a.question_id=p.id AND a.status=1) answerCount,
         (SELECT COUNT(*) FROM comment_article ca WHERE ca.post_id=p.id AND ca.status=1) commentCount,
         (SELECT COUNT(*) FROM question_interaction qi WHERE qi.question_id=p.id AND qi.kind='same') sameCount,
-        EXISTS(SELECT 1 FROM post_like pl WHERE pl.target_id=p.id AND pl.user_id=#{viewer}) liked,
-        EXISTS(SELECT 1 FROM post_favorite pf WHERE pf.target_id=p.id AND pf.user_id=#{viewer}) favorited,
         EXISTS(SELECT 1 FROM question_interaction qi WHERE qi.question_id=p.id AND qi.user_id=#{viewer} AND qi.kind='same') same,
         EXISTS(SELECT 1 FROM question_interaction qi WHERE qi.question_id=p.id AND qi.user_id=#{viewer} AND qi.kind='watch') watching,
         EXISTS(SELECT 1 FROM question_interaction qi WHERE qi.question_id=p.id AND qi.user_id=#{viewer} AND qi.kind='dislike') disliked

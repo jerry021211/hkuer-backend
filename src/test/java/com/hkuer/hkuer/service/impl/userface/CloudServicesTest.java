@@ -16,6 +16,16 @@ import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
 
 class CloudServicesTest {
+    @Test void moderationCredentialErrorIsActionableWithoutExposingSdkMessage() throws Exception {
+        Client client = mock(Client.class);
+        var failure = new com.aliyun.tea.TeaException();
+        failure.setCode("InvalidAccessKeyId.NotFound"); failure.setMessage("sensitive SDK request details");
+        when(client.textModerationWithOptions(any(),any())).thenThrow(failure);
+        var result = new ContentSecurityServiceImpl(client).inspectText("synthetic text");
+        assertThat(result.outcome()).isEqualTo(com.hkuer.hkuer.moderation.ModerationResult.Outcome.ERROR);
+        assertThat(result.reason()).contains("InvalidAccessKeyId.NotFound").doesNotContain("sensitive");
+    }
+
     @Test void moderationFailureDoesNotPassContent() throws Exception {
         Client client = mock(Client.class);
         ContentSecurityServiceImpl service = new ContentSecurityServiceImpl(client);

@@ -20,6 +20,11 @@ import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 
 @Service
@@ -38,6 +43,61 @@ public class InteractionCacheService {
     private final FavoriteMapper favoriteMapper;
     private final TeacherMapper teacherMapper;
     private final RatingMapper ratingMapper;
+
+    public record PostState(boolean liked, boolean favorited) {}
+
+    /** One cache read and at most two DB queries for a page, scoped to its viewer. */
+    public Map<Long, PostState> postStates(String userId, Collection<Long> postIds) {
+        List<Long> ids = postIds.stream().distinct().toList();
+        Map<Long, PostState> result = new LinkedHashMap<>();
+        if (ids.isEmpty()) return result;
+        if (userId == null) {
+            ids.forEach(id -> result.put(id, new PostState(false, false)));
+            return result;
+        }
+        List<String> keys = new ArrayList<>();
+        for (Long id : ids) {
+            keys.add(LIKE_STATE + userId + ":" + id);
+            keys.add(FAVORITE_STATE + userId + ":" + id);
+        }
+        List<String> cached = null;
+        try {
+            cached = redisTemplate.opsForValue().multiGet(keys);
+        } catch (Exception e) {
+            log.warn("批量读取互动缓存失败，回源数据库", e);
+        }
+        List<Long> missingLikes = new ArrayList<>(), missingFavorites = new ArrayList<>();
+        for (int i = 0; i < ids.size(); i++) {
+            if (cached == null || cached.get(i * 2) == null) missingLikes.add(ids.get(i));
+            if (cached == null || cached.get(i * 2 + 1) == null) missingFavorites.add(ids.get(i));
+        }
+        Set<Long> liked = new HashSet<>(), favorited = new HashSet<>();
+        if (!missingLikes.isEmpty()) {
+            likeMapper.selectList(new LambdaQueryWrapper<Like>().select(Like::getTargetId)
+                    .eq(Like::getUserId, userId).in(Like::getTargetId, missingLikes))
+                    .forEach(row -> liked.add(row.getTargetId()));
+        }
+        if (!missingFavorites.isEmpty()) {
+            favoriteMapper.selectList(new LambdaQueryWrapper<Favorite>().select(Favorite::getTargetId)
+                    .eq(Favorite::getUserId, userId).in(Favorite::getTargetId, missingFavorites))
+                    .forEach(row -> favorited.add(row.getTargetId()));
+        }
+        for (int i = 0; i < ids.size(); i++) {
+            Long id = ids.get(i);
+            String like = cached == null ? null : cached.get(i * 2);
+            String favorite = cached == null ? null : cached.get(i * 2 + 1);
+            if (like == null) {
+                like = liked.contains(id) ? "1" : "0";
+                putValue(keys.get(i * 2), like, stateTtl());
+            }
+            if (favorite == null) {
+                favorite = favorited.contains(id) ? "1" : "0";
+                putValue(keys.get(i * 2 + 1), favorite, stateTtl());
+            }
+            result.put(id, new PostState("1".equals(like), "1".equals(favorite)));
+        }
+        return result;
+    }
 
     public boolean isLiked(String userId, Long postId) {
         String key = LIKE_STATE + userId + ":" + postId;

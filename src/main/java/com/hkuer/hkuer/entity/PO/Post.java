@@ -18,6 +18,8 @@ public class Post implements Serializable {
     private String authorId;
     private String title;
     private Integer status;
+    private Long contentVersion;
+    private Boolean adReviewRequired;
     private LocalDateTime createdAt;
     private LocalDateTime publishedAt;
     private Long likeNum = 0L;

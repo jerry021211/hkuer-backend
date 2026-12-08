@@ -23,15 +23,10 @@ public class AdSensitiveWordServiceImpl implements AdSensitiveWordService {
      * 广告敏感词库
      */
     private static final Set<String> AD_SENSITIVE_WORDS = new HashSet<>(Arrays.asList(
-            "推广", "广告", "促销", "优惠", "折扣", "特价", "限时", "抢购",
-            "代购", "代理", "加盟", "招商", "投资", "理财", "贷款", "借款",
-            "刷单", "兼职", "招聘", "高薪", "月入", "日赚", "赚钱", "收益",
-            "购买", "购买链接", "购买方式", "联系", "微信", "QQ群", "扫码", "二维码", "加微信", "加QQ", "私信", "详情", "了解",
-            "产品", "服务", "商品", "店铺", "商城", "官网", "网址", "链接",
-            "推广", "转发", "分享", "关注", "点赞", "评论", "领取", "免费",
-            "vx", "wx", "wechat", "weixin", "qrcode", "qr code", "buy now",
-            "sale", "discount", "promotion", "ad", "advertisement", "sponsor",
-            "sponsored", "affiliate", "commission", "referral", "link", "click here"
+            // Only explicit promotional phrases are local blockers. Broad words such as
+            // 招聘/联系/免费/分享 and English substrings (ad/link/sale) belong to contextual review.
+            "广告推广", "限时抢购", "招商加盟", "刷单", "日赚", "购买链接", "购买方式",
+            "扫码购买", "扫码下单", "加微信购买", "加QQ购买", "buy now", "click here"
     ));
 
     /**

@@ -5,6 +5,8 @@ import java.util.List;
 @Data
 public class MeshContentRequest {
     private String kind="qa";
+    private String requestKey;
+    private Long contentVersion;
     private String title;
     private String content="";
     private String category;

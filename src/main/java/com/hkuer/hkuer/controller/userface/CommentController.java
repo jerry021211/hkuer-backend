@@ -32,6 +32,20 @@ public class CommentController {
         return commentService.listByPostId(postId);
     }
 
+    @GetMapping("/page")
+    public Result page(@RequestParam Long postId,
+                       @RequestParam(defaultValue = "20") Integer size,
+                       @RequestParam(required = false) String cursor) {
+        return commentService.pageByPostId(postId, size, cursor);
+    }
+
+    @GetMapping("/replies")
+    public Result replies(@RequestParam Long postId, @RequestParam Long rootId,
+                          @RequestParam(defaultValue = "10") Integer size,
+                          @RequestParam(required = false) String cursor) {
+        return commentService.pageReplies(postId, rootId, size, cursor);
+    }
+
     @PostMapping("/delete")
     public Result delete(@RequestParam Long targetId) {
         return commentService.deleteComment(targetId);

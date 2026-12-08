@@ -19,7 +19,7 @@ flowchart LR
 
 - 沿用 Controller → Service → Mapper 和 Result 返回规范。
 - 新领域接口为 /mesh/*，管理扩展为 /console/mesh/*。
-- Flyway V001–V012 维护数据库结构；登录、点赞、收藏等继续复用原服务。
+- Flyway V001–V014 维护数据库结构；登录、点赞、收藏等继续复用原服务。
 - 开发与测试使用独立 MySQL 库、Redis 逻辑库和 key 前缀。
 
 ## 准备环境
@@ -36,7 +36,7 @@ cd hkuer-backend
 
 使用 MySQL 管理员导入 .local/mesh/bootstrap.sql。它创建 hkuer_mesh_dev、hkuer_mesh_test 和专用用户。若 hkuer_mesh 用户已存在，可在首次初始化时传入 -DatabaseUser 指定新用户名；不要重置已有账号或清空旧库。
 
-启动 Redis，并在 .local/mesh/application-local.properties 填写实际连接参数与密码。默认如下：
+启动 Redis 和 RabbitMQ，并在 .local/mesh/application-local.properties 填写 Redis 和 RabbitMQ 的实际连接参数与密码。默认如下：
 
 | 环境 | HTTP 端口 | MySQL | Redis |
 |---|---|---|---|

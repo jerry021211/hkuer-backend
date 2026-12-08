@@ -13,4 +13,10 @@ public interface ContentSecurityService {
      * @throws com.hkuer.hkuer.exception.ContentRiskException 如果检测到违规内容
      */
     boolean checkText(String content);
+
+    /** Structured single-request result for durable moderation workers. */
+    default com.hkuer.hkuer.moderation.ModerationResult inspectText(String content) {
+        checkText(content);
+        return com.hkuer.hkuer.moderation.ModerationResult.pass();
+    }
 }

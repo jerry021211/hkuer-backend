@@ -8,6 +8,7 @@ import com.hkuer.hkuer.entity.PO.CommentArticle;
 import com.hkuer.hkuer.entity.PO.CommentRelation;
 import com.hkuer.hkuer.entity.PO.User;
 import com.hkuer.hkuer.entity.VO.CommentThreadResponse;
+import com.hkuer.hkuer.entity.VO.CommentPage;
 import com.hkuer.hkuer.entity.VO.ReplyResponse;
 import com.hkuer.hkuer.entity.VO.UserCommentResponse;
 import com.hkuer.hkuer.mapper.userface.CommentArticleMapper;
@@ -23,6 +24,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -144,6 +146,145 @@ public class CommentServiceImpl implements CommentService {
         return Result.success(reId);
     }
 
+    private record Cursor(LocalDateTime time, long id) {}
+
+    private Cursor decodeCursor(String cursor) {
+        if (cursor == null || cursor.isBlank()) return null;
+        try {
+            if (cursor.length() > 160) throw new IllegalArgumentException();
+            String[] parts = new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8).split("\\|", -1);
+            if (parts.length != 2) throw new IllegalArgumentException();
+            return new Cursor(LocalDateTime.parse(parts[0]), Long.parseLong(parts[1]));
+        } catch (IllegalArgumentException e) {
+            throw new com.hkuer.hkuer.exception.BusinessException("400", "评论分页游标无效");
+        } catch (java.time.format.DateTimeParseException e) {
+            throw new com.hkuer.hkuer.exception.BusinessException("400", "评论分页游标无效");
+        }
+    }
+
+    private String encodeCursor(LocalDateTime time, Long id) {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString((time + "|" + id).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private int pageSize(Integer size, int fallback) {
+        return size == null || size < 1 ? fallback : Math.min(size, 50);
+    }
+
+    private <T> void beforeCursor(QueryWrapper<T> query, Cursor cursor, String idColumn, int size) {
+        if (cursor != null) {
+            query.and(q -> q.lt("created_at", cursor.time())
+                    .or(n -> n.eq("created_at", cursor.time()).lt(idColumn, cursor.id())));
+        }
+        // size is clamped above; never interpolate request text into SQL.
+        query.orderByDesc("created_at", idColumn).last("LIMIT " + (size + 1));
+    }
+
+    private Map<String, String> nicknames(Set<String> ids) {
+        Map<String, String> names = new HashMap<>();
+        if (!ids.isEmpty()) {
+            for (User user : userMapper.selectList(new QueryWrapper<User>().in("id", ids))) {
+                names.put(user.getId(), user.getNickname());
+            }
+        }
+        return names;
+    }
+
+    @Override
+    public Result pageByPostId(Long postId, Integer requestedSize, String cursorText) {
+        published(postId);
+        int size = pageSize(requestedSize, 20);
+        Cursor cursor = decodeCursor(cursorText);
+        long total = commentArticleMapper.selectCount(new QueryWrapper<CommentArticle>()
+                .eq("post_id", postId).eq("status", 1));
+        QueryWrapper<CommentArticle> query = new QueryWrapper<CommentArticle>()
+                .eq("post_id", postId).eq("status", 1);
+        beforeCursor(query, cursor, "call_id", size);
+        List<CommentArticle> fetched = commentArticleMapper.selectList(query);
+        boolean hasMore = fetched.size() > size;
+        List<CommentArticle> roots = fetched.subList(0, Math.min(size, fetched.size()));
+        if (roots.isEmpty()) return Result.success(new CommentPage<>(List.of(), total, null, false));
+
+        Set<Long> rootIds = roots.stream().map(CommentArticle::getCallId).collect(Collectors.toSet());
+        Map<Long, Long> counts = new HashMap<>();
+        // Count only the roots on this page; do not load any reply bodies for the root list.
+        for (Map<String, Object> row : commentRelationMapper.selectMaps(new QueryWrapper<CommentRelation>()
+                .select("call_id", "COUNT(*) AS reply_count").in("call_id", rootIds)
+                .eq("post_id", postId).eq("status", 1).groupBy("call_id"))) {
+            counts.put(((Number) row.get("call_id")).longValue(), ((Number) row.get("reply_count")).longValue());
+        }
+        Map<String, String> names = nicknames(roots.stream().map(CommentArticle::getUserId).collect(Collectors.toSet()));
+        List<CommentThreadResponse> records = new ArrayList<>();
+        for (CommentArticle root : roots) {
+            CommentThreadResponse item = new CommentThreadResponse();
+            item.setCallId(root.getCallId());
+            item.setPostId(root.getPostId());
+            item.setUserId(root.getUserId());
+            item.setNickname(names.getOrDefault(root.getUserId(), ""));
+            item.setContentMd(root.getContentMd());
+            item.setCreatedAt(root.getCreatedAt());
+            item.setReplyCount(counts.getOrDefault(root.getCallId(), 0L));
+            item.setReplies(List.of());
+            records.add(item);
+        }
+        CommentArticle last = roots.get(roots.size() - 1);
+        return Result.success(new CommentPage<>(records, total,
+                hasMore ? encodeCursor(last.getCreatedAt(), last.getCallId()) : null, hasMore));
+    }
+
+    @Override
+    public Result pageReplies(Long postId, Long rootId, Integer requestedSize, String cursorText) {
+        published(postId);
+        CommentArticle root = commentArticleMapper.selectById(rootId);
+        if (root == null || !postId.equals(root.getPostId()) || !Integer.valueOf(1).equals(root.getStatus())) {
+            throw new com.hkuer.hkuer.exception.BusinessException("404", "评论不存在或暂不可见");
+        }
+        int size = pageSize(requestedSize, 10);
+        Cursor cursor = decodeCursor(cursorText);
+        long total = commentRelationMapper.selectCount(new QueryWrapper<CommentRelation>()
+                .eq("post_id", postId).eq("call_id", rootId).eq("status", 1));
+        QueryWrapper<CommentRelation> query = new QueryWrapper<CommentRelation>()
+                .eq("post_id", postId).eq("call_id", rootId).eq("status", 1);
+        beforeCursor(query, cursor, "re_id", size);
+        List<CommentRelation> fetched = commentRelationMapper.selectList(query);
+        boolean hasMore = fetched.size() > size;
+        List<CommentRelation> replies = fetched.subList(0, Math.min(size, fetched.size()));
+        if (replies.isEmpty()) return Result.success(new CommentPage<>(List.of(), total, null, false));
+
+        // A parent can be on another page. Resolve its author in one bounded batch.
+        Set<Long> parentIds = replies.stream().map(CommentRelation::getParentReId)
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<Long, String> authors = new HashMap<>();
+        if (!parentIds.isEmpty()) {
+            for (CommentRelation parent : commentRelationMapper.selectList(new QueryWrapper<CommentRelation>()
+                    .select("re_id", "re_user_id").in("re_id", parentIds)
+                    .eq("post_id", postId).eq("call_id", rootId).eq("status", 1))) {
+                authors.put(parent.getReId(), parent.getReUserId());
+            }
+        }
+        Set<String> userIds = replies.stream().map(CommentRelation::getReUserId).collect(Collectors.toSet());
+        userIds.add(root.getUserId());
+        userIds.addAll(authors.values());
+        Map<String, String> names = nicknames(userIds);
+        List<ReplyResponse> records = new ArrayList<>();
+        for (CommentRelation reply : replies) {
+            String recipient = reply.getParentReId() == null ? root.getUserId() : authors.get(reply.getParentReId());
+            ReplyResponse item = new ReplyResponse();
+            item.setId(reply.getReId());
+            item.setFromUserId(reply.getReUserId());
+            item.setFromNickname(names.getOrDefault(reply.getReUserId(), ""));
+            item.setToUserId(recipient);
+            item.setToNickname(recipient == null ? "" : names.getOrDefault(recipient, ""));
+            item.setContentMd(reply.getReComment());
+            item.setCreatedAt(reply.getCreatedAt());
+            item.setChildren(List.of());
+            records.add(item);
+        }
+        CommentRelation last = replies.get(replies.size() - 1);
+        return Result.success(new CommentPage<>(records, total,
+                hasMore ? encodeCursor(last.getCreatedAt(), last.getReId()) : null, hasMore));
+    }
+
+    /** Compatibility endpoint for older clients; current UIs use the bounded page APIs. */
     @Override
     public Result listByPostId(Long postId) {
         published(postId);

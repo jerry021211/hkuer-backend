@@ -34,7 +34,7 @@ public interface MeshSocialMapper {
    WHERE q.user_id=#{user} AND q.kind='watch' AND p.status=1
   </when>
   <otherwise>
-   SELECT CAST(p.id AS CHAR) id,p.title,m.kind,p.created_at createdAt
+   SELECT CAST(p.id AS CHAR) id,p.title,m.kind,p.status,p.created_at createdAt
    FROM post p JOIN post_meta m ON m.post_id=p.id
    LEFT JOIN market_item i ON i.post_id=p.id LEFT JOIN rental_post r ON r.post_id=p.id
    WHERE p.author_id=#{user} AND (#{own} OR (m.anonymous=false AND p.status=1))

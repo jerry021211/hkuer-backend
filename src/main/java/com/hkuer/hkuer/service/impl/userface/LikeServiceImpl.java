@@ -41,8 +41,8 @@ public class LikeServiceImpl implements LikeService {
         }
 
         Post post = postMapper.selectByIdForUpdate(targetId);
-        if (post == null) {
-            return Result.error("404", "帖子不存在");
+        if (post == null || !Integer.valueOf(1).equals(post.getStatus())) {
+            return Result.error("404", "帖子不存在或暂不可见");
         }
 
         Like like = new Like();

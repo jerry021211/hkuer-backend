@@ -32,6 +32,7 @@ public class PostAppealServiceImpl implements PostAppealService {
 
     private final PostAppealMapper postAppealMapper;
     private final PostMapper postMapper;
+    private final com.hkuer.hkuer.moderation.PostModerationService moderation;
 
     @Override
     @Transactional
@@ -52,7 +53,7 @@ public class PostAppealServiceImpl implements PostAppealService {
         }
 
         // 3. 查询帖子是否存在
-        Post post = postMapper.selectById(request.getPostId());
+        Post post = postMapper.selectByIdForUpdate(request.getPostId());
         if (post == null) {
             return Result.error("404", "帖子不存在");
         }
@@ -86,6 +87,7 @@ public class PostAppealServiceImpl implements PostAppealService {
         PostAppeal appeal = new PostAppeal();
         appeal.setId(appealId);
         appeal.setPostId(request.getPostId());
+        appeal.setContentVersion(post.getContentVersion());
         appeal.setUserId(currentUserIdStr);
         appeal.setReason(request.getReason().trim());
         appeal.setStatus(0); // 0-待处理
@@ -133,10 +135,14 @@ public class PostAppealServiceImpl implements PostAppealService {
         }
 
         // 6. 查询关联的帖子
-        Post post = postMapper.selectById(appeal.getPostId());
+        Post post = postMapper.selectByIdForUpdate(appeal.getPostId());
         if (post == null) {
             return Result.error("404", "关联的帖子不存在");
         }
+
+        if (!Integer.valueOf(3).equals(post.getStatus()) || !java.util.Objects.equals(post.getContentVersion(), appeal.getContentVersion()))
+            return Result.error("409", "帖子状态或版本已改变，请重新核对");
+        if (request.getPass()) moderation.ensureApproved(post.getId());
 
         // 7. 根据审核结果处理
         LocalDateTime now = LocalDateTime.now();

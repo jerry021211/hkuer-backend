@@ -22,7 +22,6 @@ import com.hkuer.hkuer.mapper.userface.UserMapper;
 import com.hkuer.hkuer.mapper.userface.CommentArticleMapper;
 import com.hkuer.hkuer.mapper.userface.CommentRelationMapper;
 import com.hkuer.hkuer.messaging.InteractionCacheService;
-import com.hkuer.hkuer.service.userface.AdSensitiveWordService;
 import com.hkuer.hkuer.service.userface.AttachmentService;
 import com.hkuer.hkuer.service.userface.ContentSecurityService;
 import com.hkuer.hkuer.service.userface.PostService;
@@ -65,7 +64,9 @@ public class PostServiceImpl implements PostService {
     private final InteractionCacheService interactionCacheService;
     private final AttachmentService attachmentService;
     private final ContentSecurityService contentSecurityService;
-    private final AdSensitiveWordService adSensitiveWordService;
+    private final com.hkuer.hkuer.moderation.PostModerationService moderation;
+    private final com.hkuer.hkuer.moderation.PostSubmissionService submissions;
+    private final com.hkuer.hkuer.mapper.userface.ContentModerationMapper moderationTasks;
 
     /**
      * 构建用于 XSS 清洗的白名单。
@@ -86,6 +87,12 @@ public class PostServiceImpl implements PostService {
     @Transactional
     public Result insertPost(PostInsertRequest request) {
         String userId = UserContext.getCurrentUserId();
+        if (userId == null) return Result.error("401", "请先登录");
+        if (request == null || request.getTitle() == null || request.getTitle().isBlank()
+                || request.getTitle().length() > 200 || (request.getContent() != null && request.getContent().length() > 100000))
+            return Result.error("400", "标题或正文长度不正确");
+        Result replay = submissions.replay("POST", request.getRequestKey(), request);
+        if (replay != null) return replay;
         String title = request.getTitle();
         String content = request.getContent();
 
@@ -96,22 +103,13 @@ public class PostServiceImpl implements PostService {
             log.info("帖子内容已完成 XSS 清洗，清洗后长度: {}", content.length());
         }
 
-        // ========== 第二步：内容安全检测（阿里云 Green 2022） ==========
-        // 提取纯文本进行检测（去除 HTML 标签）
+        // ========== 第二步：准备异步审核快照 ==========
+        // 保存标题和去除 HTML 标签后的完整正文，由消费者分段审核。
         String plainText = content != null ? Jsoup.parse(content).text() : "";
         String fullText = (title != null ? title : "") + " " + plainText;
-        if (!fullText.trim().isEmpty()) {
-            contentSecurityService.checkText(fullText);
-        }
+        // Cloud moderation runs from the durable task after this transaction commits.
 
-        // ========== 第三步：广告敏感词检测 ==========
-        // 检测标题和内容是否包含广告敏感词
-        boolean containsAdSensitiveWord = false;
-        if (adSensitiveWordService.containsAdSensitiveWord(fullText)) {
-            containsAdSensitiveWord = true;
-            Set<String> matchedWords = adSensitiveWordService.getAdSensitiveWords(fullText);
-            log.warn("检测到广告敏感词，匹配的敏感词: {}", matchedWords);
-        }
+        // 本地关键词检查由 moderation.enqueue 统一执行，命中时仅记录原因，不投递云审核。
 
         // ========== 第四步：从清洗后的 HTML 中提取图片 URL ==========
         List<String> imageUrls = extractImageUrls(content);
@@ -129,8 +127,10 @@ public class PostServiceImpl implements PostService {
         }
         post.setBoardId(board.getId());
         post.setTitle(title);
-        // 如果检测到广告敏感词，状态设为3（异常/申诉中），否则设为1（正常发布）
-        post.setStatus(containsAdSensitiveWord ? 3 : 1);
+        // 本地检查通过后进入安全审核；新内容不再使用旧广告/支付待处理标记。
+        post.setStatus(com.hkuer.hkuer.moderation.PostModerationService.PENDING);
+        post.setContentVersion(1L);
+        post.setAdReviewRequired(false);
         post.setAuthorId(userId);
         post.setCreatedAt(LocalDateTime.now().withNano(0));
         post.setPublishedAt(LocalDateTime.now().withNano(0));
@@ -152,13 +152,11 @@ public class PostServiceImpl implements PostService {
         }
 
         // ========== 第六步：返回结果 ==========
-        // 如果检测到广告敏感词，返回code=3000，但包含postId供前端申诉使用
-        if (containsAdSensitiveWord) {
-            log.info("帖子 {} 因包含广告敏感词被拦截，状态设为3（申诉中），返回code=3000", id);
-            return Result.error("3000", "检测到广告敏感词，帖子已保存但需要审核，您可以进行申诉", id);
-        }
-
-        return Result.success(post.getId());
+        // code=3001 表示内容已保存，客户端通过审核详情区分本地拦截和云审核中。
+        moderation.enqueue(post, fullText);
+        Result result = Result.error("3001", post.getStatus() == 5 ? "内容已保存，本地关键词检查未通过" : "内容已保存，正在审核", id);
+        submissions.complete("POST", request.getRequestKey(), result);
+        return result;
     }
 
     @Override
@@ -168,20 +166,30 @@ public class PostServiceImpl implements PostService {
         if (post == null) return Result.error("404", "帖子不存在");
         String user = UserContext.getCurrentUserId();
         if (user == null || !user.equals(post.getAuthorId())) return Result.error("403", "只能编辑自己发布的内容");
-        if (!Integer.valueOf(1).equals(post.getStatus()) && !Integer.valueOf(3).equals(post.getStatus()))
+        if (!Set.of(1,3,4,5).contains(post.getStatus()))
             return Result.error("403", "已下架的内容不能通过编辑重新发布");
+        if (request == null || request.getTitle() == null || request.getTitle().isBlank()
+                || request.getTitle().length() > 200 || (request.getContent() != null && request.getContent().length() > 100000))
+            return Result.error("400", "标题或正文长度不正确");
+        if (request.getContentVersion() != null && !request.getContentVersion().equals(post.getContentVersion()))
+            return Result.error("409", "内容已被修改，请刷新后重试");
+        if (moderationTasks.pendingAppeals(postId) > 0) return Result.error("409", "申诉处理期间暂不能修改内容");
         String content = Jsoup.clean(java.util.Objects.toString(request.getContent(), ""),
                 "https://content.invalid", SAFE_LIST, new Document.OutputSettings().prettyPrint(false));
         String fullText = request.getTitle() + " " + Jsoup.parse(content).text();
-        contentSecurityService.checkText(fullText);
         // Editing must not bypass a pending moderation/payment decision.
-        boolean pending = Integer.valueOf(3).equals(post.getStatus()) || adSensitiveWordService.containsAdSensitiveWord(fullText);
+        boolean pending = Integer.valueOf(3).equals(post.getStatus())
+                || (Set.of(4,5).contains(post.getStatus()) && Boolean.TRUE.equals(post.getAdReviewRequired()));
+        long version = (post.getContentVersion() == null ? 0L : post.getContentVersion()) + 1;
         postMapper.update(null, new LambdaUpdateWrapper<Post>().eq(Post::getId, postId)
-                .set(Post::getTitle, request.getTitle()).set(Post::getStatus, pending ? 3 : 1));
+                .set(Post::getTitle, request.getTitle()).set(Post::getStatus, 4)
+                .set(Post::getContentVersion, version).set(Post::getAdReviewRequired, pending));
         postContentMapper.update(null, new LambdaUpdateWrapper<PostContent>().eq(PostContent::getPostId, postId)
                 .set(PostContent::getContentMd, content));
         attachmentService.activateByUrls(extractImageUrls(content));
-        return pending ? Result.error("3000", "修改已保存，内容仍需审核", postId) : Result.success(postId);
+        post.setContentVersion(version); post.setStatus(4); post.setAdReviewRequired(pending);
+        moderation.enqueue(post, fullText);
+        return Result.error("3001", post.getStatus() == 5 ? "修改已保存，本地关键词检查未通过" : "修改已保存，审核完成前暂不公开", postId);
     }
 
     /**
@@ -230,6 +238,7 @@ public class PostServiceImpl implements PostService {
             }
         }
 
+        moderationTasks.supersede(postId);
         // 1. 删除帖子内容
         postContentMapper.delete(new QueryWrapper<PostContent>()
                 .eq("post_id", postId));

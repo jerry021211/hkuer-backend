@@ -24,4 +24,6 @@ public class OutboxEvent {
     private String lastError;
     private LocalDateTime createdAt;
     private LocalDateTime publishedAt;
+    private String claimToken;
+    private LocalDateTime leaseUntil;
 }

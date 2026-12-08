@@ -1,0 +1,236 @@
+{
+  "date": "2026-10-20",
+  "scope": "Local service-layer burst test; real MySQL and Redis; no HTTP or live RabbitMQ",
+  "comparison": "2000 events per burst; 16/64/128/256 writer threads; MySQL connection pool 10",
+  "baseline": {
+    "runId": "074d64c603bd4dd1a55237a0a2a3b50a",
+    "redisDatabase": 3,
+    "mysqlPoolSize": 10,
+    "mode": "real MySQL + Redis; local outbox; no RabbitMQ",
+    "results": [
+      {
+        "scenario": "burst",
+        "remainingCacheKeys": 0,
+        "drainEventsPerSecond": 61.502093174539525,
+        "appendSeconds": 2.2905669,
+        "published": 2000,
+        "appendP95Ms": 31.1164,
+        "appendEventsPerSecond": 873.1462940462468,
+        "drainSeconds": 32.5192184,
+        "appendP99Ms": 86.196,
+        "writers": 16,
+        "events": 2000
+      },
+      {
+        "scenario": "burst",
+        "remainingCacheKeys": 0,
+        "drainEventsPerSecond": 62.936422393922015,
+        "appendSeconds": 1.7868429,
+        "published": 2000,
+        "appendP95Ms": 222.9774,
+        "appendEventsPerSecond": 1119.292580226275,
+        "drainSeconds": 31.7781012,
+        "appendP99Ms": 356.5788,
+        "writers": 64,
+        "events": 2000
+      },
+      {
+        "scenario": "burst",
+        "remainingCacheKeys": 0,
+        "drainEventsPerSecond": 62.83746151786728,
+        "appendSeconds": 1.6655272,
+        "published": 2000,
+        "appendP95Ms": 437.6309,
+        "appendEventsPerSecond": 1200.8209772857506,
+        "drainSeconds": 31.8281476,
+        "appendP99Ms": 788.4686,
+        "writers": 128,
+        "events": 2000
+      },
+      {
+        "scenario": "burst",
+        "remainingCacheKeys": 0,
+        "drainEventsPerSecond": 62.90083399209377,
+        "appendSeconds": 1.7677326,
+        "published": 2000,
+        "appendP95Ms": 861.0532,
+        "appendEventsPerSecond": 1131.3928362242118,
+        "drainSeconds": 31.7960808,
+        "appendP99Ms": 1301.798,
+        "writers": 256,
+        "events": 2000
+      },
+      {
+        "scenario": "duplicate-delivery-reproduced",
+        "duplicateAttempts": 100,
+        "publishers": 2,
+        "seconds": 0.6951641,
+        "coordinatedReadOverlap": true,
+        "uniqueEvents": 100,
+        "deliveryAttempts": 200
+      },
+      {
+        "scenario": "duplicate-delivery-reproduced",
+        "duplicateAttempts": 700,
+        "publishers": 8,
+        "seconds": 0.7998291,
+        "coordinatedReadOverlap": true,
+        "uniqueEvents": 100,
+        "deliveryAttempts": 800
+      },
+      {
+        "scenario": "duplicate-delivery-reproduced",
+        "duplicateAttempts": 3100,
+        "publishers": 32,
+        "seconds": 2.8765937,
+        "coordinatedReadOverlap": true,
+        "uniqueEvents": 100,
+        "deliveryAttempts": 3200
+      },
+      {
+        "scenario": "published-status-regression-reproduced",
+        "publishedAtStillPresent": true,
+        "publishers": 2,
+        "finalStatus": "NEW",
+        "retryCount": 1
+      },
+      {
+        "scenario": "retry-increments-lost-reproduced",
+        "storedRetryCount": 1,
+        "actualFailures": 32
+      }
+    ]
+  },
+  "fixed": {
+    "results": [
+      {
+        "scenario": "burst",
+        "events": 2000,
+        "writers": 16,
+        "appendP99Ms": 40.0053,
+        "drainSeconds": 9.5464479,
+        "appendEventsPerSecond": 1042.7473221988078,
+        "appendP95Ms": 25.0915,
+        "published": 2000,
+        "appendSeconds": 1.9180102,
+        "drainEventsPerSecond": 209.50200754774977,
+        "remainingCacheKeys": 0
+      },
+      {
+        "scenario": "burst",
+        "events": 2000,
+        "writers": 64,
+        "appendP99Ms": 175.1667,
+        "drainSeconds": 9.4960029,
+        "appendEventsPerSecond": 1133.9946185151384,
+        "appendP95Ms": 108.4146,
+        "published": 2000,
+        "appendSeconds": 1.7636768,
+        "drainEventsPerSecond": 210.61493146763885,
+        "remainingCacheKeys": 0
+      },
+      {
+        "scenario": "burst",
+        "events": 2000,
+        "writers": 128,
+        "appendP99Ms": 436.4062,
+        "drainSeconds": 9.6857332,
+        "appendEventsPerSecond": 1153.238796198602,
+        "appendP95Ms": 304.7571,
+        "published": 2000,
+        "appendSeconds": 1.7342462,
+        "drainEventsPerSecond": 206.489272283486,
+        "remainingCacheKeys": 0
+      },
+      {
+        "scenario": "burst",
+        "events": 2000,
+        "writers": 256,
+        "appendP99Ms": 837.4393,
+        "drainSeconds": 9.3026236,
+        "appendEventsPerSecond": 1190.0569079263087,
+        "appendP95Ms": 620.9337,
+        "published": 2000,
+        "appendSeconds": 1.6805919,
+        "drainEventsPerSecond": 214.99311226566235,
+        "remainingCacheKeys": 0
+      },
+      {
+        "scenario": "exclusive-delivery",
+        "deliveryAttempts": 100,
+        "uniqueEvents": 100,
+        "coordinatedReadOverlap": true,
+        "seconds": 0.2677235,
+        "publishers": 2,
+        "duplicateAttempts": 0
+      },
+      {
+        "scenario": "exclusive-delivery",
+        "deliveryAttempts": 100,
+        "uniqueEvents": 100,
+        "coordinatedReadOverlap": true,
+        "seconds": 0.3351858,
+        "publishers": 8,
+        "duplicateAttempts": 0
+      },
+      {
+        "scenario": "exclusive-delivery",
+        "deliveryAttempts": 100,
+        "uniqueEvents": 100,
+        "coordinatedReadOverlap": true,
+        "seconds": 0.5417912,
+        "publishers": 32,
+        "duplicateAttempts": 0
+      },
+      {
+        "scenario": "stale-failure-rejected",
+        "publishers": 2,
+        "retryCount": 0,
+        "finalStatus": "PUBLISHED"
+      },
+      {
+        "scenario": "accurate-retry-count",
+        "actualFailures": 3,
+        "storedRetryCount": 3
+      },
+      {
+        "scenario": "retry-exhaustion-recovery",
+        "retryDelaysAccelerated": true,
+        "statusAfterCooldownAndRecovery": "PUBLISHED",
+        "attempts": 10
+      },
+      {
+        "scenario": "lease-recovery-and-token-fencing",
+        "finalStatus": "PUBLISHED"
+      },
+      {
+        "scenario": "transaction-rollback",
+        "committed": 500,
+        "writers": 128,
+        "rolledBack": 500
+      },
+      {
+        "scenario": "db-failure-recovery",
+        "finalStatus": "PUBLISHED",
+        "idempotentRedelivery": true
+      },
+      {
+        "scenario": "poison-event-isolation",
+        "invalidRetryScheduled": 1,
+        "healthyPublished": 100
+      }
+    ],
+    "mode": "real MySQL + Redis; local outbox; no RabbitMQ",
+    "mysqlPoolSize": 10,
+    "redisDatabase": 3,
+    "runId": "65b97a112ed54416b6ca20b60e023626"
+  },
+  "fullTestSuite": {
+    "tests": 43,
+    "skipped": 3,
+    "failures": 0,
+    "skippedReason": "Opt-in live cloud service tests",
+    "passed": 40,
+    "errors": 0
+  }
+}

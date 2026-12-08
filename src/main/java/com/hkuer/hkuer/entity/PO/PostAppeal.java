@@ -26,6 +26,7 @@ public class PostAppeal implements Serializable {
      * 关联的帖子ID
      */
     private Long postId;
+    private Long contentVersion;
 
     /**
      * 申诉人ID

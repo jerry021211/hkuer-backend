@@ -12,6 +12,10 @@ public interface CommentService {
 
     Result listByPostId(Long postId);
 
+    Result pageByPostId(Long postId, Integer size, String cursor);
+
+    Result pageReplies(Long postId, Long rootId, Integer size, String cursor);
+
     Result deleteComment(Long targetId);
 
     Result listByUserId(Integer pageNo, Integer pageSize, String keyword);

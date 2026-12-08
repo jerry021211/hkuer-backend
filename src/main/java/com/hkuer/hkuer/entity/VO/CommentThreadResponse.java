@@ -13,6 +13,7 @@ public class CommentThreadResponse {
     private String nickname;
     private String contentMd;
     private LocalDateTime createdAt;
+    private long replyCount;
     private List<ReplyResponse> replies;
 }
 

@@ -25,12 +25,23 @@ spring:
     clean-disabled: true
     baseline-on-migrate: false
   rabbitmq:
-    dynamic: false
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
+    dynamic: ${mesh.messaging-enabled:true}
     listener:
       simple:
-        auto-startup: false
+        auto-startup: ${mesh.messaging-enabled:true}
+        default-requeue-rejected: false
+        retry:
+          enabled: true
+          max-attempts: 3
+          initial-interval: 1s
+          multiplier: 2
+          max-interval: 5s
       direct:
-        auto-startup: false
+        auto-startup: ${mesh.messaging-enabled:true}
   servlet:
     multipart:
       max-file-size: 20MB
@@ -52,8 +63,22 @@ mesh:
   cloud-mode: aliyun
   mail-mode: aliyun
   redis-prefix: 'hkuer:mesh:dev:'
-  messaging-enabled: false
-  local-outbox: true
+  messaging-enabled: true
+  local-outbox: false
+  moderation:
+    log-dir: ${mesh.dev.root:.local/mesh}/logs
+    concurrency: 2
+    requests-per-second: 2 # Per instance; divide the provider budget across instances.
+    lease-seconds: 120
+    max-attempts: 5
+    recovery-delay-ms: 5000
+  outbox:
+    workers: 4
+    batch-size: 100
+    max-batches-per-run: 10
+    poll-delay-ms: 1000
+    lease-seconds: 30
+    slow-retry-seconds: 900
   attachment-cleanup-enabled: false
   worker-id: 1
   datacenter-id: 1

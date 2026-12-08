@@ -52,6 +52,7 @@ class LikeServiceImplTest {
     @Test
     void likeWritesFactCountAndOutboxOnce() {
         Post post = new Post();
+        post.setStatus(1);
         post.setLikeNum(10L);
         when(postMapper.selectByIdForUpdate(100L)).thenReturn(post);
         when(likeMapper.insertIgnore(any(Like.class))).thenReturn(1);
@@ -67,8 +68,17 @@ class LikeServiceImplTest {
     }
 
     @Test
+    void pendingPostCannotReceiveNewLikes() {
+        Post post = new Post(); post.setStatus(4);
+        when(postMapper.selectByIdForUpdate(100L)).thenReturn(post);
+        assertEquals("404",likeService.like(100L).getCode());
+        verify(likeMapper,never()).insertIgnore(any());
+    }
+
+    @Test
     void duplicateLikeDoesNotIncreaseCountOrCreateEvent() {
         Post post = new Post();
+        post.setStatus(1);
         post.setLikeNum(10L);
         when(postMapper.selectByIdForUpdate(100L)).thenReturn(post);
         when(likeMapper.insertIgnore(any(Like.class))).thenReturn(0);

@@ -32,73 +32,63 @@ public class ContentSecurityServiceImpl implements ContentSecurityService {
 
     @Override
     public boolean checkText(String content) {
-        if (content == null || content.trim().isEmpty()) {
-            return true; // 空内容直接放行
+        if (content == null || content.isBlank()) return true;
+        for (String chunk : com.hkuer.hkuer.moderation.ModerationText.chunks(content)) {
+            var result = inspectText(chunk);
+            if (result.outcome() == com.hkuer.hkuer.moderation.ModerationResult.Outcome.REJECT)
+                throw new ContentRiskException("400", result.reason());
+            if (result.outcome() != com.hkuer.hkuer.moderation.ModerationResult.Outcome.PASS)
+                throw new BusinessException("503", "内容审核服务暂时不可用，请稍后重试");
         }
+        return true;
+    }
 
+    @Override
+    public com.hkuer.hkuer.moderation.ModerationResult inspectText(String content) {
+        var pass = com.hkuer.hkuer.moderation.ModerationResult.Outcome.PASS;
+        var retry = com.hkuer.hkuer.moderation.ModerationResult.Outcome.RETRY;
+        var error = com.hkuer.hkuer.moderation.ModerationResult.Outcome.ERROR;
+        if (content == null || content.isBlank()) return com.hkuer.hkuer.moderation.ModerationResult.pass();
+        if (content.codePointCount(0, content.length()) > 600)
+            return new com.hkuer.hkuer.moderation.ModerationResult(error, "审核请求文本超过长度限制", null);
         try {
-            // 1. 构建请求
             TextModerationRequest request = new TextModerationRequest();
-            // 确保使用 comment_detection (标准版) 或 ugc_moderation_byllm_pro (UGC大模型)
             request.setService("comment_detection");
             request.setServiceParameters(buildServiceParameters(content));
-
-            // 2. 调用接口 (生产环境不建议打印大量 Info 日志)
             RuntimeOptions runtime = new RuntimeOptions();
+            runtime.setAutoretry(false); // Durable task retries own the retry budget.
             TextModerationResponse response = greenClient.textModerationWithOptions(request, runtime);
-
-            // 3. 基础响应校验
-            if (response == null || response.getBody() == null) {
-                throw new BusinessException("503", "内容审核服务暂时不可用，请稍后重试");
-            }
-
+            if (response == null || response.getBody() == null)
+                return new com.hkuer.hkuer.moderation.ModerationResult(retry, "审核服务未返回响应", null);
             TextModerationResponseBody body = response.getBody();
-            // 检查业务状态码 (200 为成功)
-            if (body.getCode() == null || body.getCode() != 200) {
-                log.warn("内容安全检测接口失败: code={}, msg={}", body.getCode(), body.getMessage());
-                throw new BusinessException("503", "内容审核服务暂时不可用，请稍后重试");
+            Integer code = body.getCode();
+            if (code == null || code != 200) {
+                boolean permanent = code != null && (code == 400 || code == 401 || code == 403 || code == 408);
+                return new com.hkuer.hkuer.moderation.ModerationResult(permanent ? error : retry,
+                        "审核服务错误码：" + code, body.getRequestId());
             }
-
-            if (body.getData() == null) {
-                throw new BusinessException("503", "内容审核服务未返回结果，请稍后重试");
-            }
-
-            // 4. 解析核心结果 (关键修复点)
-            // 将 Data 对象转换为 JsonNode，以便灵活处理 labels 和 reason
-            String dataStr = objectMapper.writeValueAsString(body.getData());
-            JsonNode dataNode = objectMapper.readTree(dataStr);
-
-            // 🟢 修复逻辑：labels 字段是字符串 (例如 "profanity,political") 而非数组
-            if (dataNode.has("labels")) {
-                String labels = dataNode.get("labels").asText();
-
-                // 只要 labels 不为空字符串，就代表命中了风险
-                if (labels != null && !labels.trim().isEmpty()) {
-
-                    // 进一步解析 reason 字段 (它是一个嵌套的 JSON 字符串)
-                    String detailedReason = parseReasonTips(dataNode);
-
-                    // 只在拦截时打印关键日志
-                    log.warn("🚫 内容违规拦截 | 标签: [{}] | 原因: [{}] | 内容摘要: {}",
-                            labels,
-                            detailedReason,
-                            content.length() > 20 ? content.substring(0, 20) + "..." : content);
-
-                    // 抛出异常阻断发布
-                    throw new ContentRiskException("400", "内容包含违规信息(" + detailedReason + ")，请修改");
-                }
-            }
-
-            // 5. 安全，正常返回
-            return true;
-
-        } catch (ContentRiskException e) {
-            throw e; // 业务异常直接抛出
-        } catch (BusinessException e) {
-            throw e;
+            if (body.getData() == null)
+                return new com.hkuer.hkuer.moderation.ModerationResult(retry, "审核服务未返回结果", body.getRequestId());
+            JsonNode dataNode = objectMapper.valueToTree(body.getData());
+            if (!dataNode.has("labels") || !dataNode.get("labels").isTextual())
+                return new com.hkuer.hkuer.moderation.ModerationResult(error, "审核结果格式不符合约定", body.getRequestId());
+            if (!dataNode.get("labels").asText().isBlank())
+                return new com.hkuer.hkuer.moderation.ModerationResult(
+                        com.hkuer.hkuer.moderation.ModerationResult.Outcome.REJECT,
+                        "内容包含违规信息（" + parseReasonTips(dataNode) + "），请修改", body.getRequestId());
+            return new com.hkuer.hkuer.moderation.ModerationResult(pass, null, body.getRequestId());
+        } catch (com.aliyun.tea.TeaException e) {
+            // SDK exceptions can contain credentials or request bodies; retain only the provider error code.
+            String code = e.getCode();
+            if (code == null || !code.matches("[A-Za-z0-9_.-]{1,120}")) code = "UnknownSdkError";
+            boolean permanent = code.startsWith("InvalidAccessKeyId") || code.startsWith("Forbidden")
+                    || code.startsWith("SignatureDoesNotMatch") || code.startsWith("InvalidSecurityToken");
+            log.warn("内容审核 SDK 错误码：{}", code);
+            return new com.hkuer.hkuer.moderation.ModerationResult(permanent ? error : retry,
+                    "审核服务 SDK 错误码：" + code, null);
         } catch (Exception e) {
-            log.error("内容安全检测系统异常，本次未通过审核。错误: {}", e.getMessage());
-            throw new BusinessException("503", "内容审核服务暂时不可用，请稍后重试");
+            log.warn("内容审核调用失败：{}", e.getClass().getSimpleName());
+            return new com.hkuer.hkuer.moderation.ModerationResult(retry, "审核服务连接失败或超时", null);
         }
     }
 

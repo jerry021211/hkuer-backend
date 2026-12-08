@@ -16,6 +16,14 @@ public class MeshNotificationService {
     private final SnowflakeIdGenerator ids;
 
     public void post(long id, String actor, String kind, String title, String text) {
+        post(id, actor, kind, title, text, null);
+    }
+
+    public void moderation(long id, String actor, String title, String text) {
+        post(id, actor, "system", title, text, "/moderation/" + id);
+    }
+
+    private void post(long id, String actor, String kind, String title, String text, String pathOverride) {
         var post = content.detail(id, actor, true);
         if (post == null) return;
         String recipient = post.get("authorId").toString();
@@ -27,6 +35,6 @@ public class MeshNotificationService {
         };
         String summary = Jsoup.parse(text == null ? post.get("title").toString() : text).text();
         content.notify(ids.nextId(), recipient, actor, kind, title,
-                summary.substring(0, Math.min(200, summary.length())), path);
+                summary.substring(0, Math.min(200, summary.length())), pathOverride == null ? path : pathOverride);
     }
 }

@@ -17,6 +17,28 @@ public class RabbitMqConfig {
     public static final String DEAD_EXCHANGE = "hkuer.interaction.dlx";
     public static final String DEAD_QUEUE = "hkuer.interaction.cache.invalidate.dlq";
     public static final String DEAD_ROUTING_KEY = "interaction.cache.dead";
+    public static final String MODERATION_QUEUE = "hkuer.content.moderation";
+    public static final String MODERATION_DEAD_QUEUE = "hkuer.content.moderation.dlq";
+
+    @Bean
+    public Queue moderationQueue() {
+        return QueueBuilder.durable(MODERATION_QUEUE).deadLetterExchange(DEAD_EXCHANGE)
+                .deadLetterRoutingKey("moderation.dead").build();
+    }
+
+    @Bean
+    public Queue moderationDeadQueue() { return QueueBuilder.durable(MODERATION_DEAD_QUEUE).build(); }
+
+    @Bean
+    public Binding moderationBinding(Queue moderationQueue, TopicExchange interactionEventExchange) {
+        return BindingBuilder.bind(moderationQueue).to(interactionEventExchange)
+                .with(com.hkuer.hkuer.moderation.ModerationMessage.ROUTING_KEY);
+    }
+
+    @Bean
+    public Binding moderationDeadBinding(Queue moderationDeadQueue, DirectExchange interactionDeadExchange) {
+        return BindingBuilder.bind(moderationDeadQueue).to(interactionDeadExchange).with("moderation.dead");
+    }
 
     @Bean
     public TopicExchange interactionEventExchange() {

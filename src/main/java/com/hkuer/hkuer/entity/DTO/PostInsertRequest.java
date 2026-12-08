@@ -10,4 +10,6 @@ public class PostInsertRequest implements Serializable {
     private String title;
     private String content;
     private String boardName;
+    private String requestKey;
+    private Long contentVersion;
 }
