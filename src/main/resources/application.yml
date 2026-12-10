@@ -66,6 +66,9 @@ jwt:
     refresh-path: ${JWT_REFRESH_COOKIE_PATH:/java/user}
     access-name: mesh_access_token
     refresh-name: mesh_refresh_token
+    csrf-name: XSRF-TOKEN
+security:
+  allowed-origins: ${SECURITY_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:8080,http://localhost:5173,http://localhost:5174,http://127.0.0.1:5174,http://127.0.0.1:3000,http://127.0.0.1:8080,http://127.0.0.1:5173,http://localhost,https://localhost,capacitor://localhost,ionic://localhost}
 mesh:
   cloud-mode: aliyun
   mail-mode: aliyun

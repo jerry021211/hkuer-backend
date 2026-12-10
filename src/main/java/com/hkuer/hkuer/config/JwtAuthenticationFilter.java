@@ -41,6 +41,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             "/mesh/public/password/code",
             "/mesh/public/password/reset",
             "/user/public-key",
+            "/user/csrf",
             "/user/insert",
             "/user/login",
             "/user/refresh",

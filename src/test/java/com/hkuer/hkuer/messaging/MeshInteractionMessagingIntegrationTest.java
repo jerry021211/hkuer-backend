@@ -3,6 +3,8 @@ package com.hkuer.hkuer.messaging;
 import com.hkuer.hkuer.config.RabbitMqConfig;
 import com.hkuer.hkuer.service.userface.ViewCountService;
 import com.hkuer.hkuer.utils.JwtUtil;
+import com.hkuer.hkuer.utils.CookieUtil;
+import com.jayway.jsonpath.JsonPath;
 import com.hkuer.hkuer.utils.SnowflakeIdGenerator;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.*;
@@ -15,6 +17,7 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockCookie;
 import org.springframework.scheduling.annotation.ScheduledAnnotationBeanPostProcessor;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -85,6 +88,12 @@ class MeshInteractionMessagingIntegrationTest {
 
     @Test
     void pageReadsAndWritesRoundTripThroughMysqlOutboxRabbitAndRedis() throws Exception {
+        var bootstrap = mvc.perform(get("/user/csrf")).andExpect(status().isOk()).andReturn().getResponse();
+        MockCookie csrf = bootstrap.getHeaders("Set-Cookie").stream().map(MockCookie::parse)
+                .filter(value -> "XSRF-TOKEN".equals(value.getName())).findFirst().orElseThrow();
+        assertFalse(csrf.isHttpOnly());
+        assertFalse(csrf.getValue().isBlank());
+        assertEquals(csrf.getValue(), JsonPath.<String>read(bootstrap.getContentAsString(), "$.data.csrfToken"));
         mvc.perform(get("/mesh/public/content").param("keyword",user).cookie(cookie))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.records[0].liked").value(false))
@@ -94,9 +103,17 @@ class MeshInteractionMessagingIntegrationTest {
         detail(false,false);
         assertEquals("0",redis.opsForValue().get(likeKey));
         assertEquals("0",redis.opsForValue().get(favoriteKey));
+        mvc.perform(post("/like/do").param("targetId", Long.toString(postId)).cookie(cookie, csrf)
+                        .header("Origin", "http://localhost:5173"))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.msg").value("Invalid or missing CSRF token"));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM post_like WHERE target_id=?", Integer.class, postId));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM outbox_event WHERE aggregate_id=?", Integer.class, Long.toString(postId)));
+        assertEquals("0", redis.opsForValue().get(likeKey));
         for(String operation:java.util.List.of("like/do","favorite/do","like/undo","favorite/undo")) {
             String key=operation.startsWith("like")?likeKey:favoriteKey;
-            mvc.perform(post("/"+operation).param("targetId",Long.toString(postId)).cookie(cookie))
+            mvc.perform(post("/"+operation).param("targetId",Long.toString(postId))
+                            .cookie(cookie, csrf)
+                            .header("Origin", "http://localhost:5173").header(CookieUtil.CSRF_HEADER_NAME, csrf.getValue()))
                     .andExpect(jsonPath("$.code").value("200"));
             assertNull(redis.opsForValue().get(key),"Committed write must evict before the response");
             redis.opsForValue().set(key,"stale",Duration.ofMinutes(1));

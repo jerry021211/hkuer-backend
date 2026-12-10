@@ -138,6 +138,15 @@ class JwtAuthenticationFilterTest {
     }
 
     @Test
+    void csrfBootstrapIsPublicWithoutCredentials() throws Exception {
+        var request = new MockHttpServletRequest("GET", "/user/csrf");
+        var response = new MockHttpServletResponse();
+        createFilter().doFilter(request, response, filterChain);
+        verify(filterChain).doFilter(request, response);
+        assertEquals(200, response.getStatus());
+    }
+
+    @Test
     void disabledDebugRouteIsHiddenBeforeAuthentication() throws Exception {
         var response = new MockHttpServletResponse();
         createFilter().doFilter(new MockHttpServletRequest("GET", "/user/token-info"), response, filterChain);

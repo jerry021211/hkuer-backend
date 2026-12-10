@@ -1,6 +1,7 @@
 package com.hkuer.hkuer.controller.userface;
 
 import com.hkuer.hkuer.common.Result;
+import com.hkuer.hkuer.config.CsrfProtectionFilter;
 import com.hkuer.hkuer.entity.DTO.LoginRequest;
 import com.hkuer.hkuer.entity.DTO.LoginResponse;
 import com.hkuer.hkuer.entity.DTO.SendVerificationCodeRequest;
@@ -60,6 +61,7 @@ public class UserController {
 
         if ("200".equals(result.getCode()) && result.getData() instanceof LoginResponse login) {
             writeCredentials(response, login);
+            cookieUtil.issueCsrfTokenCookie(response);
         }
         return result;
     }
@@ -75,6 +77,18 @@ public class UserController {
             login.setRefreshToken(null);
             login.setTokenType(null);
         }
+    }
+
+    /** Reuses a token issued earlier in the same request by the CSRF filter. */
+    @GetMapping("/csrf")
+    public Result getCsrfToken(HttpServletRequest request, HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        String token = cookieUtil.getCsrfTokenFromCookie(request);
+        if (!StringUtils.hasText(token)) {
+            token = (String) request.getAttribute(CsrfProtectionFilter.CSRF_TOKEN_ATTRIBUTE);
+        }
+        if (!StringUtils.hasText(token)) token = cookieUtil.issueCsrfTokenCookie(response);
+        return Result.success(java.util.Collections.singletonMap("csrfToken", token));
     }
 
     @GetMapping("/public-key")
@@ -127,6 +141,7 @@ public class UserController {
             userService.logout(cookieUtil.getAccessToken(request, allowBearerHeader), cookieUtil.getRefreshTokenFromCookie(request));
         } finally {
             cookieUtil.clearTokenCookies(response);
+            cookieUtil.issueCsrfTokenCookie(response);
         }
         return Result.success("退出登录成功");
     }

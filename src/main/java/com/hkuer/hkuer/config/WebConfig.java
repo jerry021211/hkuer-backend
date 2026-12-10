@@ -5,31 +5,31 @@ import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.Ordered;
+import org.springframework.http.server.ServerHttpResponse;
 import org.springframework.web.cors.CorsConfiguration;
+import org.springframework.web.cors.DefaultCorsProcessor;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 import org.springframework.web.filter.CorsFilter;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
-/**
- * Web配置类
- * 注册拦截器、过滤器和CORS配置
- * 
- * 拦截器执行顺序：
- * 1. JwtAuthenticationFilter (Filter) - 解析Token，设置UserContext
- * 2. BanInterceptor - 检查用户是否被封号（Redis黑名单）
- */
+import java.io.IOException;
+
+/** Runs CORS and CSRF checks before JWT authentication and the account ban interceptor. */
 @Configuration
 @RequiredArgsConstructor
 public class WebConfig implements WebMvcConfigurer {
 
     private final BanInterceptor banInterceptor;
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
+    private final CsrfProtectionFilter csrfProtectionFilter;
+    private final AllowedOriginSupport allowedOriginSupport;
 
     /**
      * 白名单路径（无需登录即可访问的接口）
      */
     private static final String[] WHITELIST_PATHS = {
+            "/user/csrf",
             "/user/insert", // 注册
             "/user/login", // 登录
             "/user/public-key", // 获取公钥
@@ -60,54 +60,42 @@ public class WebConfig implements WebMvcConfigurer {
         return registration;
     }
 
-    /**
-     * CORS配置，支持Cookie跨域
-     * 必须使用 FilterRegistrationBean 包装并设为 HIGHEST_PRECEDENCE，
-     * 让 CorsFilter 在 JwtAuthenticationFilter 之前执行，否则：
-     *   1) OPTIONS 预检请求会被 JwtFilter 拦截返回 401，导致跨域请求全部失败
-     *   2) JwtFilter 抛出的 401/403 响应缺失 CORS 头，浏览器会拦截 axios 拿不到错误信息
-     */
+    @Bean
+    public FilterRegistrationBean<CsrfProtectionFilter> csrfFilter() {
+        FilterRegistrationBean<CsrfProtectionFilter> registration = new FilterRegistrationBean<>(csrfProtectionFilter);
+        registration.addUrlPatterns("/*");
+        registration.setOrder(0);
+        return registration;
+    }
+
     @Bean
     public FilterRegistrationBean<CorsFilter> corsFilter() {
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         CorsConfiguration config = new CorsConfiguration();
 
-        // 允许的源（前端地址）
-        // 注意：当allowCredentials为true时，不能使用 "*"，需要指定具体域名
-        // 开发环境可以使用 localhost 的不同端口
-        config.addAllowedOrigin("http://localhost:3000");
-        config.addAllowedOrigin("http://localhost:8080");
-        config.addAllowedOrigin("http://localhost:5173"); // Vite默认端口
-        config.addAllowedOrigin("http://localhost:5174");
-        config.addAllowedOrigin("http://127.0.0.1:5174");
-        config.addAllowedOrigin("http://127.0.0.1:3000");
-        config.addAllowedOrigin("http://127.0.0.1:8080");
-        config.addAllowedOrigin("http://127.0.0.1:5173");
-
-        // === Capacitor 移动 App ===
-        // Android App 的 WebView origin（http/https 都加上以兼容不同 androidScheme 配置）
-        config.addAllowedOrigin("http://localhost");
-        config.addAllowedOrigin("https://localhost");
-        // Capacitor 自定义 scheme（iOS / 旧版 Android 默认）
-        config.addAllowedOrigin("capacitor://localhost");
-        config.addAllowedOrigin("ionic://localhost");
-
-        // 生产环境添加实际的前端域名，如：
-        // config.addAllowedOrigin("https://yourdomain.com");
-
-        // 允许携带凭证（Cookie）
+        allowedOriginSupport.getAllowedOrigins().forEach(config::addAllowedOrigin);
         config.setAllowCredentials(true);
-        // 允许的请求方法
         config.addAllowedMethod("*");
-        // 允许的请求头
         config.addAllowedHeader("*");
-        // 允许暴露的响应头（前端可以读取的响应头）
         config.addExposedHeader("*");
 
         source.registerCorsConfiguration("/**", config);
 
-        FilterRegistrationBean<CorsFilter> bean = new FilterRegistrationBean<>(new CorsFilter(source));
-        bean.setOrder(Ordered.HIGHEST_PRECEDENCE); // 必须比 JwtFilter (order=1) 更早
+        CorsFilter filter = new CorsFilter(source);
+        filter.setCorsProcessor(new DefaultCorsProcessor() {
+            @Override
+            protected String checkOrigin(CorsConfiguration configuration, String origin) {
+                // Compare canonical origins, then echo the browser's original spelling.
+                return allowedOriginSupport.isOriginAllowed(origin) ? origin : null;
+            }
+
+            @Override
+            protected void rejectRequest(ServerHttpResponse response) throws IOException {
+                CsrfProtectionFilter.reject(response, CsrfProtectionFilter.INVALID_ORIGIN);
+            }
+        });
+        FilterRegistrationBean<CorsFilter> bean = new FilterRegistrationBean<>(filter);
+        bean.setOrder(Ordered.HIGHEST_PRECEDENCE);
         return bean;
     }
 }

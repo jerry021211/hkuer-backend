@@ -11,7 +11,7 @@ import org.springframework.boot.test.context.SpringBootTest;
     "spring.datasource.url=jdbc:mysql://127.0.0.1:3306/hkuer_mesh_test?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai",
     "spring.data.redis.database=3",
     "mesh.redis-prefix=hkuer:mesh:test:",
-    "mesh.dev.root=${HKUER_TEST_ROOT:.local/mesh-test}",
+    "mesh.dev.root=target/mesh-test",
     "mesh.worker-id=2"
 })
 class HkuerApplicationTests {
@@ -25,7 +25,7 @@ class HkuerApplicationTests {
     @Test
     void moderationProcessLogIsWrittenAsUtf8ToTheTestRuntime() throws Exception {
         var directory = java.nio.file.Path.of(environment.getRequiredProperty("mesh.moderation.log-dir")).toAbsolutePath().normalize();
-        org.junit.jupiter.api.Assertions.assertTrue(directory.startsWith(java.nio.file.Path.of(environment.getRequiredProperty("mesh.dev.root")).toAbsolutePath().normalize()));
+        org.junit.jupiter.api.Assertions.assertTrue(directory.startsWith(java.nio.file.Path.of("target/mesh-test").toAbsolutePath().normalize()));
         String marker = "test-" + java.util.UUID.randomUUID();
         com.hkuer.hkuer.moderation.ModerationProcessLog.write("LOGGING_TEST", 0, 0, marker, null, "审核日志落盘验证");
         String saved = java.nio.file.Files.readString(directory.resolve("moderation-process.log"), java.nio.charset.StandardCharsets.UTF_8);

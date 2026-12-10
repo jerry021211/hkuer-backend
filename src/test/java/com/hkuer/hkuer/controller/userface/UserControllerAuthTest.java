@@ -1,6 +1,8 @@
 package com.hkuer.hkuer.controller.userface;
 
 import com.hkuer.hkuer.common.Result;
+import com.hkuer.hkuer.config.AllowedOriginSupport;
+import com.hkuer.hkuer.config.CsrfProtectionFilter;
 import com.hkuer.hkuer.entity.DTO.LoginResponse;
 import com.hkuer.hkuer.service.userface.UserService;
 import com.hkuer.hkuer.utils.CookieUtil;
@@ -14,6 +16,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import com.jayway.jsonpath.JsonPath;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
@@ -36,15 +39,27 @@ class UserControllerAuthTest {
     @Test
     void loginSetsBothCookiesAndReturnsProfileAndAccessExpiry() throws Exception {
         when(service.login(any())).thenReturn(credentials());
-        verifyCookieOnly(mvc.perform(post("/user/login").contentType("application/json").content("{}")));
+        var action = mvc.perform(post("/user/login").cookie(new Cookie("XSRF-TOKEN", "before-login"))
+                .contentType("application/json").content("{}"));
+        verifyCookieOnly(action);
+        assertFreshCsrfCookie(action);
+    }
+
+    @Test
+    void failedLoginKeepsCsrfToken() throws Exception {
+        when(service.login(any())).thenReturn(Result.error("401", "Invalid login"));
+        mvc.perform(post("/user/login").contentType("application/json").content("{}"))
+                .andExpect(jsonPath("$.code").value("401")).andExpect(header().doesNotExist("Set-Cookie"));
     }
 
     @Test
     void refreshPrefersCookieAndWritesBothRotatedCredentials() throws Exception {
         ReflectionTestUtils.setField(controller, "allowBearerHeader", true);
         when(service.refreshToken("old")).thenReturn(credentials());
-        verifyCookieOnly(mvc.perform(post("/user/refresh").cookie(new Cookie("refresh_token", "old"))
-                .contentType("application/json").content("{\"refreshToken\":\"body\"}")));
+        var action = mvc.perform(post("/user/refresh").cookie(new Cookie("refresh_token", "old"), new Cookie("XSRF-TOKEN", "existing"))
+                .contentType("application/json").content("{\"refreshToken\":\"body\"}"));
+        verifyCookieOnly(action);
+        assertThat(action.andReturn().getResponse().getHeaders("Set-Cookie")).hasSize(2);
         verify(service, never()).refreshToken("body");
     }
 
@@ -79,12 +94,35 @@ class UserControllerAuthTest {
 
     @Test
     void logoutDelegatesBothCookiesAndExpiresThem() throws Exception {
-        var result = mvc.perform(post("/user/logout").cookie(new Cookie("access_token", "access"),
-                        new Cookie("refresh_token", "refresh")))
-                .andExpect(status().isOk()).andReturn();
+        var action = mvc.perform(post("/user/logout").cookie(new Cookie("access_token", "access"),
+                        new Cookie("refresh_token", "refresh"), new Cookie("XSRF-TOKEN", "before-logout")))
+                .andExpect(status().isOk());
         verify(service).logout("access", "refresh");
-        assertThat(result.getResponse().getHeaders("Set-Cookie")).hasSize(3)
+        assertFreshCsrfCookie(action);
+        assertThat(action.andReturn().getResponse().getHeaders("Set-Cookie"))
+                .filteredOn(value -> !value.startsWith("XSRF-TOKEN=")).hasSize(3)
                 .allSatisfy(value -> assertThat(value).contains("Max-Age=0"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void csrfBootstrapReturnsTheSingleIssuedCookie(boolean withFilter) throws Exception {
+        if (withFilter) {
+            var filter = new CsrfProtectionFilter(new CookieUtil(), new AllowedOriginSupport("http://localhost"), false);
+            mvc = MockMvcBuilders.standaloneSetup(controller).addFilters(filter).build();
+        }
+        var response = mvc.perform(get("/user/csrf")).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store")).andReturn().getResponse();
+        String token = JsonPath.read(response.getContentAsString(), "$.data.csrfToken");
+        assertThat(token).matches("[A-Za-z0-9_-]{43}");
+        assertThat(response.getHeaders("Set-Cookie")).singleElement().asString().startsWith("XSRF-TOKEN=" + token + ";");
+    }
+
+    @Test
+    void csrfBootstrapReturnsExistingCookie() throws Exception {
+        mvc.perform(get("/user/csrf").cookie(new Cookie("XSRF-TOKEN", "existing")))
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data.csrfToken").value("existing")).andExpect(header().doesNotExist("Set-Cookie"));
     }
 
     @Test
@@ -115,9 +153,15 @@ class UserControllerAuthTest {
                 .andExpect(jsonPath("$.data.refreshToken").doesNotHaveJsonPath())
                 .andReturn().getResponse();
         assertThat(result.getContentAsString()).doesNotContain("new-access", "new-refresh", "refreshExpiresAt");
-        assertThat(result.getHeaders("Set-Cookie")).satisfiesExactly(
+        assertThat(result.getHeaders("Set-Cookie")).filteredOn(value -> !value.startsWith("XSRF-TOKEN=")).satisfiesExactly(
                 value -> assertThat(value).contains("access_token=new-access;", "HttpOnly"),
                 value -> assertThat(value).contains("refresh_token=new-refresh;", "HttpOnly", "Max-Age=1;"));
+    }
+
+    private void assertFreshCsrfCookie(ResultActions action) throws Exception {
+        assertThat(action.andReturn().getResponse().getHeaders("Set-Cookie"))
+                .filteredOn(value -> value.startsWith("XSRF-TOKEN=")).singleElement().asString()
+                .matches("XSRF-TOKEN=[A-Za-z0-9_-]{43};.*").doesNotContain("Max-Age=0;");
     }
 
     private void verifyRejected(ResultActions action) throws Exception {
