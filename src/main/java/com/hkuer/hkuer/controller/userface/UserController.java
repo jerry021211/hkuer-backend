@@ -9,7 +9,8 @@ import com.hkuer.hkuer.entity.DTO.UserInsertRequest;
 import com.hkuer.hkuer.entity.VO.UserMetaResponse;
 import com.hkuer.hkuer.entity.VO.ProfileResponse;
 import com.hkuer.hkuer.entity.VO.UserTypeResponse;
-import com.hkuer.hkuer.service.userface.OnlineService;
+import io.jsonwebtoken.Claims;
+import org.springframework.util.StringUtils;
 import com.hkuer.hkuer.service.userface.UserService;
 import com.hkuer.hkuer.utils.CookieUtil;
 import com.hkuer.hkuer.utils.JwtUtil;
@@ -28,13 +29,14 @@ public class UserController {
     private final UserService userService;
     private final CookieUtil cookieUtil;
     private final JwtUtil jwtUtil;
-    private final OnlineService onlineService;
-
-    @Value("${jwt.expiration:300000}")
-    private Long accessTokenExpiration; // Access Token过期时间（毫秒），默认5分钟
-
-    @Value("${jwt.refresh-expiration:600000}")
-    private Long refreshTokenExpiration; // Refresh Token过期时间（毫秒），默认10分钟
+    @Value("${jwt.expiration:900000}")
+    private long accessTokenExpiration;
+    @Value("${jwt.expose-tokens-in-body:false}")
+    private boolean exposeTokensInBody;
+    @Value("${jwt.allow-bearer-header:false}")
+    private boolean allowBearerHeader;
+    @Value("${jwt.debug-token-info-enabled:false}")
+    private boolean debugTokenInfoEnabled;
 
     /**
      * 发送邮箱验证码
@@ -56,24 +58,23 @@ public class UserController {
     public Result login(@RequestBody LoginRequest request, HttpServletResponse response) {
         Result result = userService.login(request);
 
-        // 如果登录成功，将token存入Cookie
-        if (result.getCode().equals("200") && result.getData() != null) {
-            LoginResponse loginResponse = (LoginResponse) result.getData();
-
-            // 计算Cookie过期时间（秒）
-            int accessTokenMaxAge = (int) (accessTokenExpiration / 1000);
-            int refreshTokenMaxAge = (int) (refreshTokenExpiration / 1000);
-
-            // 设置Cookie
-            cookieUtil.setAccessTokenCookie(response, loginResponse.getAccessToken(), accessTokenMaxAge);
-            cookieUtil.setRefreshTokenCookie(response, loginResponse.getRefreshToken(), refreshTokenMaxAge);
-
-            // 返回响应时，可以选择不清除token字段（前端仍可使用）
-            // 或者可以选择不返回token，只返回用户信息（更安全）
-            // 这里保留原逻辑，但主要使用Cookie
+        if ("200".equals(result.getCode()) && result.getData() instanceof LoginResponse login) {
+            writeCredentials(response, login);
         }
-
         return result;
+    }
+
+    /** Write both cookies before removing credentials from the public response. */
+    private void writeCredentials(HttpServletResponse response, LoginResponse login) {
+        cookieUtil.setAccessTokenCookie(response, login.getAccessToken(), Math.toIntExact(accessTokenExpiration / 1000));
+        long remainingMs = login.getRefreshExpiresAt() - System.currentTimeMillis();
+        int refreshMaxAge = Math.clamp(remainingMs / 1000, 1, Integer.MAX_VALUE);
+        cookieUtil.setRefreshTokenCookie(response, login.getRefreshToken(), refreshMaxAge);
+        if (!exposeTokensInBody) {
+            login.setAccessToken(null);
+            login.setRefreshToken(null);
+            login.setTokenType(null);
+        }
     }
 
     @GetMapping("/public-key")
@@ -85,32 +86,22 @@ public class UserController {
     public Result refresh(@RequestBody(required = false) java.util.Map<String, String> requestBody,
             HttpServletRequest httpRequest,
             HttpServletResponse response) {
-        // 优先从Cookie获取refreshToken
         String refreshToken = cookieUtil.getRefreshTokenFromCookie(httpRequest);
-
-        // 如果Cookie中没有，尝试从请求体获取（兼容旧接口）
-        if ((refreshToken == null || refreshToken.isEmpty()) && requestBody != null) {
+        if (!StringUtils.hasText(refreshToken) && (allowBearerHeader || exposeTokensInBody) && requestBody != null) {
             refreshToken = requestBody.get("refreshToken");
         }
-
-        if (refreshToken == null || refreshToken.isEmpty()) {
-            return Result.error("401", "请重新登录");
+        if (StringUtils.hasText(refreshToken)) {
+            Result result = userService.refreshToken(refreshToken);
+            if ("200".equals(result.getCode()) && result.getData() instanceof LoginResponse login) {
+                writeCredentials(response, login);
+                return result;
+            }
         }
 
-        Result result = userService.refreshToken(refreshToken);
-
-        // 如果刷新成功，更新Cookie中的accessToken
-        if (result.getCode().equals("200") && result.getData() != null) {
-            LoginResponse loginResponse = (LoginResponse) result.getData();
-
-            // 计算Cookie过期时间（秒）
-            int accessTokenMaxAge = (int) (accessTokenExpiration / 1000);
-
-            // 更新Access Token Cookie
-            cookieUtil.setAccessTokenCookie(response, loginResponse.getAccessToken(), accessTokenMaxAge);
-        }
-
-        return result;
+        // Remove both current and pre-upgrade cookie paths on every rejected refresh.
+        cookieUtil.clearTokenCookies(response);
+        response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+        return Result.error("401", "请重新登录");
     }
 
     @GetMapping("/whoami_frontend")
@@ -132,64 +123,37 @@ public class UserController {
 
     @PostMapping("/logout")
     public Result logout(HttpServletRequest request, HttpServletResponse response) {
-        // 获取当前用户ID（用于移除在线状态）
-        String userId = UserContext.getCurrentUserId();
-
-        // 从 Cookie 中获取 RefreshToken
-        String refreshToken = cookieUtil.getRefreshTokenFromCookie(request);
-
-        // 从 Redis 中删除 RefreshToken
-        userService.logout(refreshToken);
-
-        // 将用户从在线集合中移除
-        if (userId != null && !userId.isEmpty()) {
-            onlineService.offline(userId);
+        try {
+            userService.logout(cookieUtil.getAccessToken(request, allowBearerHeader), cookieUtil.getRefreshTokenFromCookie(request));
+        } finally {
+            cookieUtil.clearTokenCookies(response);
         }
-
-        // 清除 Cookie
-        cookieUtil.clearTokenCookies(response);
         return Result.success("退出登录成功");
     }
 
-    /**
-     * 测试接口：检查当前Token信息
-     * 用于调试Token的过期时间等信息
-     */
+    /** Returns verified token metadata only when explicitly enabled. */
     @GetMapping("/token-info")
-    public Result getTokenInfo(HttpServletRequest request) {
-        // 从请求中获取Token
-        String token = cookieUtil.getAccessTokenFromCookie(request);
-        if (token == null || token.isEmpty()) {
-            // 如果Cookie中没有，尝试从请求头获取
-            String bearerToken = request.getHeader("Authorization");
-            if (bearerToken != null && bearerToken.startsWith("Bearer ")) {
-                token = bearerToken.substring(7);
-            }
+    public Result getTokenInfo(HttpServletRequest request, HttpServletResponse response) {
+        if (!debugTokenInfoEnabled) {
+            response.setStatus(HttpServletResponse.SC_NOT_FOUND);
+            return Result.error("404", "Not Found");
         }
-
-        if (token == null || token.isEmpty()) {
-            return Result.error("400", "未找到Token");
+        Claims claims = jwtUtil.verifyAccessToken(cookieUtil.getAccessToken(request, allowBearerHeader));
+        if (claims == null) {
+            response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+            return Result.error("401", "请重新登录");
         }
+        String userId = claims.getSubject();
+        java.util.Date expiration = claims.getExpiration();
+        java.util.Date issuedAt = claims.getIssuedAt();
 
-        // 验证Token
-        boolean isValid = jwtUtil.validateToken(token);
-        String userId = jwtUtil.getUserIdFromToken(token);
-        java.util.Date expiration = jwtUtil.getExpirationFromToken(token);
-        java.util.Date issuedAt = jwtUtil.getIssuedAtFromToken(token);
+        // Expiration is required by the access-token verifier.
+        long remainingTime = expiration.getTime() - System.currentTimeMillis();
+        boolean isExpired = remainingTime <= 0;
 
-        // 计算剩余时间
-        long remainingTime = 0;
-        boolean isExpired = false;
-        if (expiration != null) {
-            long now = System.currentTimeMillis();
-            long expTime = expiration.getTime();
-            remainingTime = expTime - now;
-            isExpired = remainingTime <= 0;
-        }
-
-        // 构建响应
+        // Only diagnostic metadata is exposed.
         java.util.Map<String, Object> tokenInfo = new java.util.HashMap<>();
-        tokenInfo.put("isValid", isValid);
+        tokenInfo.put("isValid", true);
         tokenInfo.put("isExpired", isExpired);
         tokenInfo.put("userId", userId);
         tokenInfo.put("issuedAt", issuedAt != null ? issuedAt.toString() : null);

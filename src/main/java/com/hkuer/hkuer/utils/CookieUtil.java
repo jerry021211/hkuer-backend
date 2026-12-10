@@ -6,11 +6,9 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseCookie;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 
-/**
- * Cookie工具类
- * 用于管理JWT Token的Cookie存储
- */
+/** Builds HttpOnly authentication cookies and resolves credentials from incoming requests. */
 @Component
 public class CookieUtil {
 
@@ -19,6 +17,9 @@ public class CookieUtil {
     @Value("${jwt.cookie.refresh-name:refresh_token}")
     private String REFRESH_TOKEN_COOKIE = "refresh_token";
     
+    @Value("${jwt.cookie.refresh-path:/java/user}")
+    private String refreshPath = "/java/user";
+
     @Value("${jwt.cookie.domain:}")
     private String cookieDomain;
     
@@ -29,18 +30,18 @@ public class CookieUtil {
     private String cookieSameSite;
 
     /**
-     * 设置Access Token Cookie
+     * Writes the site-wide access cookie.
      */
     public void setAccessTokenCookie(HttpServletResponse response, String token, int maxAge) {
-        ResponseCookie cookie = createResponseCookie(ACCESS_TOKEN_COOKIE, token, maxAge);
+        ResponseCookie cookie = createResponseCookie(ACCESS_TOKEN_COOKIE, token, maxAge, "/");
         response.addHeader("Set-Cookie", cookie.toString());
     }
 
     /**
-     * 设置Refresh Token Cookie
+     * Limits refresh credentials to the configured user routes.
      */
     public void setRefreshTokenCookie(HttpServletResponse response, String token, int maxAge) {
-        ResponseCookie cookie = createResponseCookie(REFRESH_TOKEN_COOKIE, token, maxAge);
+        ResponseCookie cookie = createResponseCookie(REFRESH_TOKEN_COOKIE, token, maxAge, refreshCookiePath());
         response.addHeader("Set-Cookie", cookie.toString());
     }
 
@@ -58,38 +59,46 @@ public class CookieUtil {
         return getCookieValue(request, REFRESH_TOKEN_COOKIE);
     }
 
-    /**
-     * 清除所有Token Cookie
-     */
-    public void clearTokenCookies(HttpServletResponse response) {
-        ResponseCookie accessTokenCookie = createResponseCookie(ACCESS_TOKEN_COOKIE, "", 0);
-        ResponseCookie refreshTokenCookie = createResponseCookie(REFRESH_TOKEN_COOKIE, "", 0);
-        response.addHeader("Set-Cookie", accessTokenCookie.toString());
-        response.addHeader("Set-Cookie", refreshTokenCookie.toString());
+    /** Cookies take precedence even when bearer compatibility is enabled. */
+    public String getAccessToken(HttpServletRequest request, boolean allowBearerHeader) {
+        String token = getAccessTokenFromCookie(request);
+        if (StringUtils.hasText(token) || !allowBearerHeader) return token;
+        String header = request.getHeader("Authorization");
+        return header != null && header.regionMatches(true, 0, "Bearer ", 0, 7) ? header.substring(7) : null;
     }
 
-    /**
-     * 创建ResponseCookie（支持SameSite属性）
-     */
-    private ResponseCookie createResponseCookie(String name, String value, int maxAge) {
+    /** Also expire the original root-scoped refresh cookie during migration. */
+    public void clearTokenCookies(HttpServletResponse response) {
+        setAccessTokenCookie(response, "", 0);
+        setRefreshTokenCookie(response, "", 0);
+        if (!"/".equals(refreshCookiePath())) {
+            response.addHeader("Set-Cookie", createResponseCookie(REFRESH_TOKEN_COOKIE, "", 0, "/").toString());
+        }
+    }
+
+    private String refreshCookiePath() {
+        return StringUtils.hasText(refreshPath) ? refreshPath.trim() : "/";
+    }
+
+    private ResponseCookie createResponseCookie(String name, String value, int maxAge, String path) {
         ResponseCookie.ResponseCookieBuilder builder = ResponseCookie.from(name, value)
-                .httpOnly(true) // 防止XSS攻击
-                .path("/")
+                .httpOnly(true)
+                .path(path)
                 .maxAge(maxAge)
-                .secure(cookieSecure); // HTTPS环境下设置为true
+                .secure(cookieSecure);
         
-        // 设置Domain（如果配置了）
+        // An empty domain leaves the cookie host-only.
         if (cookieDomain != null && !cookieDomain.trim().isEmpty()) {
             builder.domain(cookieDomain);
         }
         
-        // 设置SameSite属性
+        // Normalize the configured SameSite policy.
         if ("Strict".equalsIgnoreCase(cookieSameSite)) {
             builder.sameSite("Strict");
         } else if ("None".equalsIgnoreCase(cookieSameSite)) {
             builder.sameSite("None");
         } else {
-            builder.sameSite("Lax"); // 默认Lax
+            builder.sameSite("Lax");
         }
         
         return builder.build();

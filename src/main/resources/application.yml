@@ -51,12 +51,19 @@ mybatis-plus:
   configuration:
     map-underscore-to-camel-case: true
 jwt:
-  expiration: 7200000
+  # Credentials are cookie-only unless compatibility options are explicitly enabled.
+  secret: ${JWT_SECRET:}
+  expiration: 900000
+  expose-tokens-in-body: false
+  allow-bearer-header: false
+  debug-token-info-enabled: false
   refresh-expiration: 604800000
   cookie:
     domain: ''
     secure: false
     same-site: Lax
+    # The prod profile adds the public proxy prefix. Set JWT_REFRESH_COOKIE_PATH to override it.
+    refresh-path: ${JWT_REFRESH_COOKIE_PATH:/java/user}
     access-name: mesh_access_token
     refresh-name: mesh_refresh_token
 mesh:
@@ -92,3 +99,13 @@ pay:
 logging:
   level:
     com.hkuer.hkuer: INFO
+
+---
+spring:
+  config:
+    activate:
+      on-profile: prod
+jwt:
+  cookie:
+    secure: true
+    refresh-path: ${JWT_REFRESH_COOKIE_PATH:/hkuers/java/user}

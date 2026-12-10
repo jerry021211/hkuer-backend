@@ -35,10 +35,11 @@ public interface UserService {
      */
     Result refreshToken(String refreshToken);
 
-    /**
-     * 退出登录（删除 Redis 中的 RefreshToken）
-     */
+    /** Revokes the session identified by a refresh credential. */
     void logout(String refreshToken);
+
+    /** Revokes sessions identified by either credential and removes their owners from presence. */
+    void logout(String accessToken, String refreshToken);
 
     /**
      * 根据用户名查询用户

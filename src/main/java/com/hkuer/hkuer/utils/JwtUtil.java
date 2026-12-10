@@ -1,170 +1,105 @@
 package com.hkuer.hkuer.utils;
 
-import io.jsonwebtoken.*;
+import com.hkuer.hkuer.service.userface.AuthSessionService;
+import com.hkuer.hkuer.service.userface.AuthSessionService.Session;
+import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.JwtException;
+import io.jsonwebtoken.JwtParser;
+import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
-import lombok.extern.slf4j.Slf4j;
+import jakarta.annotation.PostConstruct;
+import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 
 import javax.crypto.SecretKey;
+import java.nio.charset.StandardCharsets;
+import java.time.temporal.ChronoUnit;
 import java.util.Date;
+import java.util.Objects;
+import java.util.UUID;
 
-/**
- * JWT工具类
- */
+/** Signs access tokens and verifies their live session before exposing any claims. */
 @Component
-@Slf4j
+@RequiredArgsConstructor
 public class JwtUtil {
-    @org.springframework.beans.factory.annotation.Autowired(required=false)
-    private org.springframework.data.redis.core.StringRedisTemplate redis;
+    private final StringRedisTemplate redis;
+    private final AuthSessionService sessions;
 
-    @Value("${jwt.secret:your-256-bit-secret-your-256-bit-secret-your-256-bit-secret-your-256-bit-secret}")
+    @Value("${jwt.secret}")
     private String secret;
+    @Value("${jwt.expiration:900000}")
+    private long accessTokenExpiration;
+    private SecretKey key;
+    private JwtParser parser;
 
-    @Value("${jwt.expiration:300000}") // 默认5分钟
-    private Long accessTokenExpiration;
-
-    @Value("${jwt.refresh-expiration:600000}") // 默认10分钟
-    private Long refreshTokenExpiration;
-
-    /**
-     * 生成访问Token（短期）
-     */
-    public String generateAccessToken(String userId) {
-        return generateToken(userId, accessTokenExpiration, "access");
+    @PostConstruct
+    void initialize() {
+        if (!StringUtils.hasText(secret) || secret.contains("your-256-bit-secret")
+                || secret.getBytes(StandardCharsets.UTF_8).length < 32) {
+            throw new IllegalStateException("jwt.secret must contain at least 32 UTF-8 bytes and use a private signing key");
+        }
+        key = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
+        parser = Jwts.parser().verifyWith(key).build();
     }
 
-    /**
-     * 生成刷新Token（长期）
-     */
-    public String generateRefreshToken(String userId) {
-        return generateToken(userId, refreshTokenExpiration, "refresh");
+    public String currentPasswordVersion(String userId) {
+        return Objects.toString(redis.opsForValue().get("auth:password-changed:" + userId), "0");
     }
 
-    /**
-     * 生成Token（私有方法）
-     */
-    private String generateToken(String userId, long expirationMs, String type) {
+    /** Access token and its signed expiration in epoch milliseconds. */
+    public record IssuedAccessToken(String token, long expiresAt) {}
+
+    public String generateAccessToken(Session session) {
+        return issueAccessToken(session).token();
+    }
+
+    /** Signs the session's password version using the whole-second precision of the JWT exp claim. */
+    public IssuedAccessToken issueAccessToken(Session session) {
         Date now = new Date();
-        Date expiryDate = new Date(now.getTime() + expirationMs);
-
-        SecretKey key = Keys.hmacShaKeyFor(secret.getBytes());
-
-        return Jwts.builder()
-                .subject(userId)
-                .id(java.util.UUID.randomUUID().toString())
-                .claim("token_type", type)
-                .claim("password_version", passwordVersion(userId))
-                .issuedAt(now)
-                .expiration(expiryDate)
-                .signWith(key)
-                .compact();
+        Date expiresAt = Date.from(now.toInstant().plusMillis(accessTokenExpiration).truncatedTo(ChronoUnit.SECONDS));
+        String token = Jwts.builder().subject(session.userId())
+                .id(UUID.randomUUID().toString())
+                .claim("sid", session.sid())
+                .claim("token_type", "access")
+                .claim("password_version", session.passwordVersion())
+                .issuedAt(now).expiration(expiresAt)
+                .signWith(key).compact();
+        return new IssuedAccessToken(token, expiresAt.getTime());
     }
 
-    /**
-     * 生成Token（兼容旧接口）
-     */
+    /** Preserves single-token issuance for callers that do not need the refresh credential. */
+    public String generateAccessToken(String userId) {
+        Session session = sessions.newSession(userId, currentPasswordVersion(userId));
+        if (sessions.issueRefreshToken(session, null) == null) {
+            throw new IllegalStateException("Account state changed during session creation");
+        }
+        return generateAccessToken(session);
+    }
+
     @Deprecated
     public String generateToken(String userId) {
         return generateAccessToken(userId);
     }
 
-    /**
-     * 从Token中获取用户ID
-     */
-    public String getUserIdFromToken(String token) {
+    /** The protected and optional-auth paths both obtain identity exclusively through this check. */
+    public Claims verifyAccessToken(String token) {
+        if (!StringUtils.hasText(token)) return null;
         try {
-            SecretKey key = Keys.hmacShaKeyFor(secret.getBytes());
-            Claims claims = Jwts.parser()
-                    .verifyWith(key)
-                    .build()
-                    .parseSignedClaims(token)
-                    .getPayload();
-
-            return claims.getSubject();
-        } catch (ExpiredJwtException e) {
-            log.warn("Token已过期，无法获取用户ID");
-            return null;
-        } catch (Exception e) {
-            log.error("解析Token失败", e);
-            return null;
-        }
-    }
-
-    /**
-     * 获取Token的过期时间
-     */
-    public Date getExpirationFromToken(String token) {
-        try {
-            SecretKey key = Keys.hmacShaKeyFor(secret.getBytes());
-            Claims claims = Jwts.parser()
-                    .verifyWith(key)
-                    .build()
-                    .parseSignedClaims(token)
-                    .getPayload();
-            return claims.getExpiration();
-        } catch (Exception e) {
-            log.error("获取Token过期时间失败", e);
-            return null;
-        }
-    }
-
-    /**
-     * 获取Token的签发时间
-     */
-    public Date getIssuedAtFromToken(String token) {
-        try {
-            SecretKey key = Keys.hmacShaKeyFor(secret.getBytes());
-            Claims claims = Jwts.parser()
-                    .verifyWith(key)
-                    .build()
-                    .parseSignedClaims(token)
-                    .getPayload();
-            return claims.getIssuedAt();
-        } catch (Exception e) {
-            log.error("获取Token签发时间失败", e);
-            return null;
-        }
-    }
-
-    /**
-     * 验证Token是否有效
-     */
-    public boolean validateToken(String token) {
-        try {
-            SecretKey key = Keys.hmacShaKeyFor(secret.getBytes());
-            Claims claims = Jwts.parser()
-                    .verifyWith(key)
-                    .build()
-                    .parseSignedClaims(token)
-                    .getPayload();
-
-            String version=java.util.Objects.toString(claims.get("password_version"),"0");
-            if (!version.equals(passwordVersion(claims.getSubject()))) return false;
-            // 检查过期时间
-            Date expiration = claims.getExpiration();
-            if (expiration != null && expiration.before(new Date())) {
-                log.warn("Token已过期，过期时间: {}", expiration);
-                return false;
+            Claims claims = parser.parseSignedClaims(token).getPayload();
+            String userId = claims.getSubject();
+            String sid = claims.get("sid", String.class);
+            if (!"access".equals(claims.get("token_type")) || claims.getExpiration() == null
+                    || !StringUtils.hasText(userId) || !StringUtils.hasText(sid)
+                    || !currentPasswordVersion(userId).equals(claims.get("password_version"))
+                    || !sessions.isActive(sid, userId)) {
+                return null;
             }
-
-            return true;
-        } catch (ExpiredJwtException e) {
-            log.warn("Token已过期: {}", e.getMessage());
-            return false;
-        } catch (JwtException e) {
-            log.error("Token验证失败: {}", e.getMessage());
-            return false;
-        } catch (Exception e) {
-            log.error("Token验证异常", e);
-            return false;
+            return claims;
+        } catch (JwtException | IllegalArgumentException ex) {
+            return null;
         }
     }
-    private String passwordVersion(String userId) {
-        if(redis==null)return "0";
-        return java.util.Objects.toString(redis.opsForValue().get("auth:password-changed:"+userId),"0");
-    }
-    public String tokenType(String token) {
-        try {return Jwts.parser().verifyWith(Keys.hmacShaKeyFor(secret.getBytes())).build().parseSignedClaims(token).getPayload().get("token_type",String.class);}
-        catch(Exception e){return null;}
-    }}
+}

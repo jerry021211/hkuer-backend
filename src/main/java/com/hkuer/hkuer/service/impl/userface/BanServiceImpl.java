@@ -7,6 +7,7 @@ import com.hkuer.hkuer.entity.PO.User;
 import com.hkuer.hkuer.entity.VO.BannedUserResponse;
 import com.hkuer.hkuer.mapper.userface.UserMapper;
 import com.hkuer.hkuer.service.userface.BanService;
+import com.hkuer.hkuer.service.userface.AuthSessionService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -35,6 +36,7 @@ import java.util.concurrent.TimeUnit;
 @Slf4j
 public class BanServiceImpl implements BanService {
 
+    private final AuthSessionService authSessionService;
     private final UserMapper userMapper;
     private final StringRedisTemplate stringRedisTemplate;
 
@@ -113,8 +115,8 @@ public class BanServiceImpl implements BanService {
         String key = BAN_KEY_PREFIX + userId;
         stringRedisTemplate.opsForValue().set(key, "1", days, TimeUnit.DAYS);
 
-        // 7. 同时删除该用户的所有 RefreshToken（可选：让用户无法刷新 Token）
-        // 这里可以通过 pattern 删除，但为了简单起见，依赖拦截器检查
+        // Revoke all devices as soon as the ban marker is visible.
+        authSessionService.revokeAllUserSessions(userId);
 
         log.info("用户 {} 已被封号 {} 天，解封时间: {}", userId, days, banEndTime);
         return Result.success("封号成功，解封时间: " + banEndTime);
@@ -194,11 +196,15 @@ public class BanServiceImpl implements BanService {
             return false;
         }
 
-        // 1. 从数据库查询用户状态
-        User user = userMapper.selectById(userId);
+        return syncBanStatusToRedis(userMapper.selectById(userId));
+    }
+
+    @Override
+    public boolean syncBanStatusToRedis(User user) {
         if (user == null) {
             return false;
         }
+        String userId = user.getId();
 
         // 2. 如果用户状态不是封号（status != 2），返回 false
         if (user.getStatus() == null || !user.getStatus().equals(STATUS_BANNED)) {

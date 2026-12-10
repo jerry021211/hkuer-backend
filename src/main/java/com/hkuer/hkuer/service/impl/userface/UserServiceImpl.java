@@ -23,7 +23,10 @@ import com.hkuer.hkuer.utils.RSAUtils;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
+import com.hkuer.hkuer.service.userface.AuthSessionService;
+import com.hkuer.hkuer.service.userface.AuthSessionService.Session;
+import com.hkuer.hkuer.service.userface.OnlineService;
+import io.jsonwebtoken.Claims;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -55,11 +58,8 @@ public class UserServiceImpl implements UserService {
     private final BanService banService;
     private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
 
-    // Redis Key 前缀
-    private static final String REFRESH_TOKEN_KEY_PREFIX = "refresh_token:";
-
-    @Value("${jwt.refresh-expiration:604800000}")
-    private Long refreshTokenExpiration; // RefreshToken 过期时间（毫秒），默认7天
+    private final AuthSessionService authSessionService;
+    private final OnlineService onlineService;
 
     // RSA密钥对（启动时生成）
     private static KeyPair keyPair;
@@ -232,64 +232,60 @@ public class UserServiceImpl implements UserService {
     }
 
     @Override
+    @Transactional
     public Result login(LoginRequest request) {
+        String decryptedPassword;
         try {
-            // 1) 必须用私钥解密前端密文
-            String decryptedPassword = RSAUtils.decrypt(request.getPassword(), keyPair.getPrivate());
-
-            // 2) 查询用户
-            User user = userMapper.selectOne(new QueryWrapper<User>().isNotNull("password").and(q -> q.eq("username", request.getUsername()).or().eq("email", request.getUsername())));
-            if (user == null) {
-                return Result.error("401", "用户名或密码错误");
-            }
-
-            // 3) BCrypt校验明文密码
-            if (!passwordEncoder.matches(decryptedPassword, user.getPassword())) {
-                return Result.error("401", "用户名或密码错误");
-            }
-
-            // 4) 检查封号状态（登录的第一道防线）
-            // syncBanStatusToRedis 会检查数据库中的封号状态：
-            // - 如果封号已过期，自动解封，返回 false（允许登录）
-            // - 如果封号未过期，同步到 Redis（如果 Redis 重启过），返回 true（拒绝登录）
-            if (banService.syncBanStatusToRedis(user.getId())) {
-                // 用户仍被封号，获取封号结束时间
-                User bannedUser = userMapper.selectById(user.getId());
-                LocalDateTime banEndTime = bannedUser.getBanEndTime();
-                String banEndTimeStr = banEndTime != null
-                        ? banEndTime.format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))
-                        : "未知";
-                return Result.error("403", "账号已被封禁，解封时间：" + banEndTimeStr);
-            }
-
-            // 5) 同步禁言状态到 Redis（补偿机制）
-            // 检查数据库中的禁言状态，如果禁言未过期但 Redis 中没有 Key，则重新设置
-            // 如果禁言已过期，则自动解禁
-            muteService.syncMuteStatusToRedis(user.getId());
-
-            // 6) 生成双Token
-            String accessToken = jwtUtil.generateAccessToken(user.getId());
-            String refreshToken = jwtUtil.generateRefreshToken(user.getId());
-
-            // 7) 将 RefreshToken 存入 Redis，过期时间与 Token 一致
-            String redisKey = REFRESH_TOKEN_KEY_PREFIX + refreshToken;
-            stringRedisTemplate.opsForValue().set(redisKey, user.getId(), refreshTokenExpiration,
-                    TimeUnit.MILLISECONDS);
-            log.info("RefreshToken 已存入 Redis, userId: {}", user.getId());
-
-            // 8) 返回
-            LoginResponse response = new LoginResponse();
-            response.setAccessToken(accessToken);
-            response.setRefreshToken(refreshToken);
-            response.setTokenType("bearer");
-            response.setUserId(user.getId());
-            response.setUsername(user.getUsername());
-            response.setNickname(user.getNickname());
-
-            return Result.success(response);
-        } catch (Exception e) {
+            decryptedPassword = RSAUtils.decrypt(request.getPassword(), keyPair.getPrivate());
+        } catch (Exception ex) {
             return Result.error("400", "密码必须使用RSA公钥加密");
         }
+
+        // Serialize credential verification with concurrent password and ban updates.
+        User user = userMapper.selectOne(new QueryWrapper<User>().isNotNull("password")
+                .and(q -> q.eq("username", request.getUsername()).or().eq("email", request.getUsername()))
+                .last("FOR UPDATE"));
+        if (user == null) {
+            return Result.error("401", "用户名或密码错误");
+        }
+
+        // Verify the decrypted password against the stored BCrypt hash.
+        if (!passwordEncoder.matches(decryptedPassword, user.getPassword())) {
+            return Result.error("401", "用户名或密码错误");
+        }
+
+        // Resynchronize the ban cache before opening a session.
+        if (banService.syncBanStatusToRedis(user.getId())) {
+            User bannedUser = userMapper.selectById(user.getId());
+            LocalDateTime banEndTime = bannedUser.getBanEndTime();
+            String banEndTimeStr = banEndTime != null
+                    ? banEndTime.format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))
+                    : "未知";
+            return Result.error("403", "账号已被封禁，解封时间：" + banEndTimeStr);
+        }
+
+        // Restore the mute cache for returning users.
+        muteService.syncMuteStatusToRedis(user.getId());
+
+        // Bind both credentials to the same account version and session.
+        String version = jwtUtil.currentPasswordVersion(user.getId());
+        Session session = authSessionService.newSession(user.getId(), version);
+        String refreshToken = authSessionService.issueRefreshToken(session, null);
+        if (refreshToken == null) return Result.error("401", "请重新登录");
+        return loginResponse(user, session, refreshToken);
+    }
+
+    private Result loginResponse(User user, Session session, String refreshToken) {
+        LoginResponse response = new LoginResponse();
+        var issued = jwtUtil.issueAccessToken(session);
+        response.setAccessToken(issued.token());
+        response.setAccessExpiresAt(issued.expiresAt());
+        response.setRefreshToken(refreshToken);
+        response.setRefreshExpiresAt(session.expiresAt());
+        response.setUserId(user.getId());
+        response.setUsername(user.getUsername());
+        response.setNickname(user.getNickname());
+        return Result.success(response);
     }
 
     @Override
@@ -306,54 +302,47 @@ public class UserServiceImpl implements UserService {
     @Override
     public Result refreshToken(String refreshToken) {
         try {
-            // 1) 检查 Redis 中是否存在该 RefreshToken（用户是否已注销）
-            String redisKey = REFRESH_TOKEN_KEY_PREFIX + refreshToken;
-            String storedUserId = stringRedisTemplate.opsForValue().get(redisKey);
-            if (storedUserId == null) {
-                log.warn("RefreshToken 在 Redis 中不存在，可能已注销或过期");
+            Session session = authSessionService.consumeRefreshToken(refreshToken);
+            if (session == null) return Result.error("401", "请重新登录");
+
+            String userId = session.userId();
+            // Reject stale sessions in Redis before loading the account.
+            if (!session.passwordVersion().equals(jwtUtil.currentPasswordVersion(userId))) {
+                authSessionService.revokeSession(session.sid());
                 return Result.error("401", "请重新登录");
             }
-
-            // 2) 验证 Refresh Token 是否有效（JWT 本身的验证）
-            if (!jwtUtil.validateToken(refreshToken) || "access".equals(jwtUtil.tokenType(refreshToken))) {
-                // Token 无效，同时删除 Redis 中的记录
-                stringRedisTemplate.delete(redisKey);
-                return Result.error("401", "Refresh Token无效或已过期，请重新登录");
+            User user = userMapper.selectById(userId);
+            if (user == null || banService.syncBanStatusToRedis(user)) {
+                authSessionService.revokeSession(session.sid());
+                return Result.error("401", "请重新登录");
             }
-
-            // 3) 从Token中获取用户ID
-            String userId = jwtUtil.getUserIdFromToken(refreshToken);
-            if (userId == null) {
-                return Result.error("401", "无法从Token中获取用户信息");
-            }
-
-            // 4) 生成新的Access Token
-            String newAccessToken = jwtUtil.generateAccessToken(userId);
-
-            // 5) 返回新的Token
-            LoginResponse response = new LoginResponse();
-            response.setAccessToken(newAccessToken);
-            response.setTokenType("bearer");
-            response.setUserId(userId);
-
-            return Result.success(response);
-        } catch (Exception e) {
-            log.error("刷新Token失败", e);
-            return Result.error("401", "刷新Token失败，请重新登录");
+            // The conditional Redis update cannot recreate a concurrently revoked session.
+            String nextToken = authSessionService.issueRefreshToken(session, refreshToken);
+            if (nextToken != null) return loginResponse(user, session, nextToken);
+            authSessionService.revokeSession(session.sid());
+        } catch (RuntimeException ex) {
+            log.error("Failed to refresh authentication session", ex);
         }
+        return Result.error("401", "请重新登录");
     }
 
     @Override
     public void logout(String refreshToken) {
-        if (refreshToken != null && !refreshToken.isEmpty()) {
-            String redisKey = REFRESH_TOKEN_KEY_PREFIX + refreshToken;
-            Boolean deleted = stringRedisTemplate.delete(redisKey);
-            if (Boolean.TRUE.equals(deleted)) {
-                log.info("RefreshToken 已从 Redis 中删除");
-            } else {
-                log.warn("RefreshToken 在 Redis 中不存在或删除失败");
-            }
-        }
+        logout(null, refreshToken);
+    }
+
+    @Override
+    public void logout(String accessToken, String refreshToken) {
+        Claims claims = jwtUtil.verifyAccessToken(accessToken);
+        String refreshSid = authSessionService.sessionForRefreshToken(refreshToken);
+        String accessSid = claims == null ? null : claims.get("sid", String.class);
+        if (accessSid != null) revokeAndMarkOffline(accessSid);
+        if (refreshSid != null && !refreshSid.equals(accessSid)) revokeAndMarkOffline(refreshSid);
+    }
+
+    private void revokeAndMarkOffline(String sid) {
+        String userId = authSessionService.revokeSession(sid);
+        if (userId != null) onlineService.offline(userId);
     }
 
     @Override
