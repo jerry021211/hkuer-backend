@@ -1,6 +1,7 @@
 package com.hkuer.hkuer.service.impl.userface;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.hkuer.hkuer.cache.MultiLevelCacheService;
 import com.hkuer.hkuer.common.Result;
 import com.hkuer.hkuer.entity.DTO.MeshContentRequest;
 import com.hkuer.hkuer.entity.PO.Board;
@@ -36,7 +37,7 @@ class MeshContentServiceFeedTest {
     private final ValueOperations<String,String> values = mock(ValueOperations.class);
     private final Map<String,String> store = new HashMap<>();
     private final ObjectMapper json = new ObjectMapper();
-    private final MeshFeedCacheService cache = new MeshFeedCacheService(redis,json);
+    private final MeshFeedCacheService cache = new MeshFeedCacheService(new MultiLevelCacheService(redis,json));
     private final MeshContentServiceImpl service = new MeshContentServiceImpl(mock(PostSubmissionService.class),
             mapper,mock(UserMapper.class),posts,mock(MuteService.class),
             mock(SnowflakeIdGenerator.class),json,mock(ViewCountService.class),null,null,null,states,boards,cache);
@@ -50,7 +51,9 @@ class MeshContentServiceFeedTest {
         when(values.get(anyString())).thenAnswer(i -> store.get(i.getArgument(0)));
         doAnswer(i -> {
             Duration ttl = i.getArgument(2);
-            assertTrue(ttl.toSeconds() >= 15 && ttl.toSeconds() <= 18);
+            String key = i.getArgument(0);
+            long base = key.contains(":feed:") ? 15 : 20;
+            assertTrue(ttl.toSeconds() >= base && ttl.toSeconds() <= base + (key.contains(":detail:") ? 10 : 5));
             store.put(i.getArgument(0),i.getArgument(1));
             return null;
         }).when(values).set(anyString(),anyString(),any(Duration.class));
@@ -136,7 +139,7 @@ class MeshContentServiceFeedTest {
         when(mapper.viewerQuestionInteractions(List.of(1L,2L),"me")).thenReturn(List.of(
                 Map.of("postId",1L,"kind","same"), Map.of("postId",1L,"kind","watch")));
         page("qa");
-        var raw = cache.getFeed("qa",1).records().getFirst();
+        var raw = cache.getOrLoadFeed("qa",1,() -> fail("Expected cached QA")).records().getFirst();
         assertTrue(store.containsKey(QA));
         assertTrue(Collections.disjoint(raw.keySet(),List.of("liked","favorited","same","watching","disliked","own","locked")));
         var guest = page("qa").getFirst();
@@ -189,9 +192,12 @@ class MeshContentServiceFeedTest {
         UserContext.setCurrentUserId("me");
         when(mapper.detail(1,"me",false)).thenReturn(row(1,"qa"));
         service.answer(1,"Example",false);
-        verify(redis).delete(argThat((Collection<String> keys) -> keys.size()==7 && keys.contains(QA) && keys.contains(HOME)));
+        verify(redis).delete(argThat((Collection<String> keys) -> keys.size()==6 && keys.contains(QA)));
+        verify(redis).delete(List.of(HOME));
+        verify(redis).delete(List.of("hkuer:cache:mesh:detail:1"));
         when(mapper.detail(2,"me",false)).thenReturn(row(2,"market"));
         service.status(2,"sold");
+        verify(redis).delete(List.of("hkuer:cache:mesh:detail:2"));
         verify(redis).delete(argThat((Collection<String> keys) -> keys.size()==6
                 && keys.contains("hkuer:cache:mesh:feed:market:p2:s20") && !keys.contains(HOME)));
         when(mapper.detail(3,"me",false)).thenReturn(row(3,"job"));
@@ -201,6 +207,7 @@ class MeshContentServiceFeedTest {
         request.setContent("Description");
         when(posts.updatePost(eq(3L),any())).thenReturn(Result.success(3L));
         service.update(3,request);
+        verify(redis).delete(List.of("hkuer:cache:mesh:detail:3"));
         verify(redis).delete(argThat((Collection<String> keys) -> keys.contains("hkuer:cache:mesh:feed:job:p3:s20")));
     }
 
@@ -211,7 +218,8 @@ class MeshContentServiceFeedTest {
             cache.evictAll();
             verify(redis,never()).delete(anyCollection());
             TransactionSynchronizationManager.getSynchronizations().forEach(sync -> sync.afterCommit());
-            verify(redis).delete(argThat((Collection<String> keys) -> new HashSet<>(keys).size()==19 && keys.contains(HOME)));
+            verify(redis).delete(argThat((Collection<String> keys) -> new HashSet<>(keys).size()==18 && keys.contains(QA)));
+            verify(redis).delete(List.of(HOME));
         } finally {
             TransactionSynchronizationManager.clearSynchronization();
             TransactionSynchronizationManager.setActualTransactionActive(false);
@@ -230,7 +238,7 @@ class MeshContentServiceFeedTest {
         when(mapper.detail(2,null,false)).thenReturn(row(2,"market"));
         when(mapper.marketItemsByPostIds(List.of(2L))).thenReturn(List.of(Map.of("postId",2L,"price",99)));
         assertEquals(99,service.detail(2).get("price"));
-        verifyNoInteractions(values);
+        verify(values).get("hkuer:cache:mesh:detail:2");
     }
 
     @Test void globalPriceSortPagesBeforeHydration() {

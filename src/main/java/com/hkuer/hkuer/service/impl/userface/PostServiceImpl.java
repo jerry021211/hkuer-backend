@@ -266,7 +266,7 @@ public class PostServiceImpl implements PostService {
         int result = postMapper.deleteById(postId);
 
         if (result > 0) {
-            if (feedCache != null) feedCache.evictAll();
+            if (feedCache != null) feedCache.evictPost(postId,null);
             return Result.success("删除成功");
         } else {
             return Result.error("500", "删除失败");
@@ -828,7 +828,7 @@ public class PostServiceImpl implements PostService {
                         .set(Post::getIsTop, 0)
                         .set(Post::getTopTime, null));
         if (result > 0) {
-            if (feedCache != null) feedCache.evictAll();
+            if (feedCache != null) feedCache.evictPost(postId,null);
             log.info("管理员 {} 已取消帖子 {} 的置顶", currentUserId, postId);
             return Result.success("取消置顶成功");
         } else {
@@ -864,6 +864,7 @@ public class PostServiceImpl implements PostService {
                     .set(Post::getTopTime, null));
             if (changed == 1) {
                 count++;
+                if (feedCache != null) feedCache.evictDetail(post.getId());
                 log.info("帖子 {} 置顶已过期，自动恢复为普通状态", post.getId());
             }
         }

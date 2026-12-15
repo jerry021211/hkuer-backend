@@ -10,6 +10,8 @@ import java.util.*;
 @Service @RequiredArgsConstructor
 public class MeshAdminService {
  @org.springframework.beans.factory.annotation.Autowired(required=false) private MeshFeedCacheService feedCache;
+ private final MeshCourseCacheService courseCache;
+ private final MeshContentMapper content;
  @org.springframework.beans.factory.annotation.Autowired(required=false) private MeshNotificationService notifications;
  private final com.hkuer.hkuer.moderation.PostModerationService moderation;
  private final MeshAdminMapper mapper;private final UserMapper users;private final SnowflakeIdGenerator ids;
@@ -17,10 +19,15 @@ public class MeshAdminService {
  private void kind(String type){if(!Set.of("post","answer","review","material","group","course","announcement").contains(type))throw new BusinessException("400","无效内容类型");}
  public MeshPage<Map<String,Object>> list(String type,int page,int size){admin();kind(type);page=Math.max(1,Math.min(page,10000));size=Math.max(1,Math.min(size,50));return new MeshPage<>(mapper.list(type,size,(page-1)*size),mapper.count(type),page,size);}
  @Transactional public void status(String type,long id,int status,String reason){admin();kind(type);if(!Set.of(1,2).contains(status)||reason==null||reason.isBlank()||reason.length()>500)throw new BusinessException("400","状态或处理理由不正确");Integer previous=mapper.status(type,id);if(previous==null)throw new BusinessException("404","内容不存在");if(type.equals("post")&&status==1)moderation.ensureApproved(id);mapper.update(type,id,status);mapper.audit(ids.nextId(),UserContext.getCurrentUserId(),type,id,previous,status,reason);if(notifications!=null&&type.equals("post")&&previous!=status)notifications.post(id,UserContext.getCurrentUserId(),"system",status==1?"你的内容已通过审核":"你的内容已被隐藏",reason);
+  if (previous != status && ("course".equals(type) || "review".equals(type))) courseCache.evictAll();
   if (feedCache != null && previous != status) {
    switch (type) {
-    case "post" -> feedCache.evictAll();
-    case "answer" -> feedCache.evictKind("qa");
+    case "post" -> feedCache.evictPost(id,null);
+    case "answer" -> {
+     var answer = content.answerById(id);
+     if (answer != null) feedCache.evictPost(Long.parseLong(answer.get("questionId").toString()),"qa");
+     else feedCache.evictKind("qa");
+    }
     case "announcement" -> feedCache.evictHome();
    }
   }

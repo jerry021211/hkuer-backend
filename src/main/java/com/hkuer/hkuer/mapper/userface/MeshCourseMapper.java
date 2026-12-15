@@ -2,6 +2,12 @@ package com.hkuer.hkuer.mapper.userface;
 import org.apache.ibatis.annotations.*;
 import java.util.*;
 public interface MeshCourseMapper {
+ String COURSE_IDS = "<foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach>";
+ @Select("<script>SELECT course_id FROM course_participation WHERE user_id=#{user} AND course_id IN "+COURSE_IDS+"</script>")
+ List<Long> participatingCourseIds(@Param("ids") List<Long> ids, @Param("user") String user);
+ @Select("<script>SELECT course_id FROM course_bookmark WHERE user_id=#{user} AND course_id IN "+COURSE_IDS+"</script>")
+ List<Long> bookmarkedCourseIds(@Param("ids") List<Long> ids, @Param("user") String user);
+
  @Select("SELECT COUNT(*) FROM course_group_member WHERE group_id=#{id} AND user_id=#{user}") int groupMember(@Param("id")long id,@Param("user")String user);
  @Update("UPDATE course_vote SET rating=#{rating} WHERE course_id=#{id} AND user_id=#{user}") void voteRating(@Param("id")long id,@Param("user")String user,@Param("rating")Integer rating);
  @Update("UPDATE course_vote SET comment=#{comment} WHERE course_id=#{id} AND user_id=#{user}") void voteComment(@Param("id")long id,@Param("user")String user,@Param("comment")String comment);

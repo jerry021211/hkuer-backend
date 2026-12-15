@@ -50,36 +50,50 @@ public class MeshContentServiceImpl implements MeshContentService {
     @Transactional public void pageFeedback(String page,boolean helpful){checkPage(page);String user=actor();if(helpful)mapper.addPageFeedback(page,user);else mapper.removePageFeedback(page,user);}
 
     public MeshPage<Map<String,Object>> feed(String kind,String keyword,String tag,String category,String author,String region,Long courseId,String sort,int current,int size) {
-        current=Math.max(1,Math.min(current,10000));size=Math.max(1,Math.min(size,50));
-        boolean cacheable = MeshFeedCacheService.eligible(kind,keyword,tag,category,author,region,courseId,sort,current,size);
-        var page = cacheable ? feedCache.getFeed(kind,current) : null;
-        if (page == null) {
-            if (cacheable) keyword = tag = category = author = region = "";
-            Long board = boardId(kind);
-            int offset = (current-1)*size;
-            boolean global = kind == null || kind.isEmpty();
-            List<Map<String,Object>> rows;
-            if (global && ("low".equals(sort) || "high".equals(sort))) {
-                var ordered = mapper.priceOrderedIds(kind,keyword,tag,category,author,region,courseId,board,sort,size,offset);
-                rows = ordered.isEmpty() ? List.of() : mapper.postsByIds(ordered);
-            } else {
-                rows = mapper.feed(kind,keyword,tag,category,author,region,courseId,board,sort,size,offset);
-            }
-            hydrate(rows,global);
-            long total = mapper.count(kind,keyword,tag,category,author,region,courseId,board);
-            page = new MeshPage<>(rows,total,current,size);
-            if (cacheable) feedCache.putFeed(kind,page);
-        }
+        int pageNo = Math.max(1,Math.min(current,10000));
+        int limit = Math.max(1,Math.min(size,50));
+        boolean cacheable = MeshFeedCacheService.eligible(kind,keyword,tag,category,author,region,courseId,sort,pageNo,limit);
+        var page = cacheable
+                ? feedCache.getOrLoadFeed(kind,pageNo,() -> loadFeed(kind,"","","","","",null,sort,pageNo,limit))
+                : loadFeed(kind,keyword,tag,category,author,region,courseId,sort,pageNo,limit);
         fillPostStates(page.records());
         page.records().forEach(this::prepare);
         return page;
     }
 
-    public Map<String,Object> detail(long id) {
-        var row=visible(id);
+    private MeshPage<Map<String,Object>> loadFeed(String kind,String keyword,String tag,String category,
+            String author,String region,Long courseId,String sort,int current,int size) {
+        Long board = boardId(kind);
+        int offset = (current-1)*size;
+        boolean global = kind == null || kind.isEmpty();
+        List<Map<String,Object>> rows;
+        if (global && ("low".equals(sort) || "high".equals(sort))) {
+            var ordered = mapper.priceOrderedIds(kind,keyword,tag,category,author,region,courseId,board,sort,size,offset);
+            rows = ordered.isEmpty() ? List.of() : mapper.postsByIds(ordered);
+        } else {
+            rows = mapper.feed(kind,keyword,tag,category,author,region,courseId,board,sort,size,offset);
+        }
+        hydrate(rows,global);
+        long total = mapper.count(kind,keyword,tag,category,author,region,courseId,board);
+        return new MeshPage<>(rows,total,current,size);
+    }
+
+    private Map<String,Object> loadPublishedDetail(long id) {
+        var row = mapper.detail(id,null,false);
+        if (row == null || !(row.get("status") instanceof Number status) || status.intValue() != 1) return null;
         hydrate(List.of(row),true);
+        return row;
+    }
+
+    public Map<String,Object> detail(long id) {
+        var row = feedCache.getOrLoadDetail(id, () -> loadPublishedDetail(id));
+        if (row == null) {
+            if (UserContext.getCurrentUserId() == null) throw new BusinessException("404","内容不存在或暂不可见");
+            row = visible(id);
+            hydrate(List.of(row),true);
+        }
         fillPostStates(List.of(row));
-        if(((Number)row.get("status")).intValue()==1)views.incrementViewCountAsync(id,UserContext.getCurrentUserId());
+        if (((Number)row.get("status")).intValue() == 1) views.incrementViewCountAsync(id,UserContext.getCurrentUserId());
         prepare(row);
         return row;
     }
@@ -251,7 +265,7 @@ public class MeshContentServiceImpl implements MeshContentService {
             if("rental".equals(r.getKind()))mapper.updateRental(id,r,json.writeValueAsString(r.getRoomTypes()),json.writeValueAsString(r.getHabits()));
         } catch(com.fasterxml.jackson.core.JsonProcessingException e){throw new IllegalStateException(e);}
         submissions.complete("EDIT",r.getRequestKey(),result);
-        feedCache.evictKind(r.getKind());
+        feedCache.evictPost(id,r.getKind());
         result.setData(Long.toString(id));return result;
     }
     public List<Map<String,Object>> answers(long id) {
@@ -265,42 +279,39 @@ public class MeshContentServiceImpl implements MeshContentService {
         String safe=Jsoup.clean(content,Safelist.basic());if(Jsoup.parse(safe).text().isBlank())throw new BusinessException("400","回答不能为空");
         long answerId=ids.nextId();mapper.answer(answerId,id,user,safe,anonymous);
         if(!user.equals(question.get("authorId")))mapper.notify(ids.nextId(),question.get("authorId").toString(),anonymous?null:user,"answer","你的问题有了新回答",Jsoup.parse(safe).text().substring(0,Math.min(200,Jsoup.parse(safe).text().length())),"/question/"+id);
-        feedCache.evictKind("qa");
+        feedCache.evictPost(id,"qa");
         return Long.toString(answerId);
     }
     @Transactional public void updateAnswer(long id,String content,boolean anonymous){
         String user=actor();var answer=mapper.lockAnswer(id);
         if(answer==null||((Number)answer.get("status")).intValue()!=1)throw new BusinessException("404","回答不存在");
         if(!user.equals(answer.get("authorId")))throw new BusinessException("403","只能编辑自己的回答");
-        var question=visible(((Number)answer.get("questionId")).longValue());
+        long questionId = ((Number)answer.get("questionId")).longValue();
+        var question=visible(questionId);
         if(((Number)question.get("status")).intValue()!=1)throw new BusinessException("403","问题暂不可编辑回答");
         if(content==null||content.isBlank()||content.length()>10000)throw new BusinessException("400","回答需为 1–10000 字");
         String safe=Jsoup.clean(content,Safelist.basic());
         if(Jsoup.parse(safe).text().isBlank())throw new BusinessException("400","回答不能为空");
         mapper.updateAnswer(id,safe,anonymous);
-        feedCache.evictKind("qa");
+        feedCache.evictPost(questionId,"qa");
     }
     @Transactional public void interact(long id,String kind,boolean enabled){String user=actor();var q=visible(id);if(!"qa".equals(q.get("kind")) || !Set.of("same","watch","dislike").contains(kind))throw new BusinessException("400","互动类型无效");if(enabled)mapper.follow(id,user,kind);else mapper.unfollow(id,user,kind);
-        if ("same".equals(kind)) feedCache.evictKind("qa");
+        if ("same".equals(kind)) feedCache.evictPost(id,"qa");
     }
     @Transactional public void answerAction(long id,String kind,boolean enabled){
         String user=actor();var answer=mapper.answerById(id);if(answer==null || ((Number)answer.get("status")).intValue()!=1)throw new BusinessException("404","回答不存在");
         long questionId=Long.parseLong(answer.get("questionId").toString());var q=visible(questionId);
         switch(kind){
             case "like" -> {if(enabled)mapper.likeAnswer(id,user);else mapper.unlikeAnswer(id,user);}
-            case "delete" -> {if(!user.equals(answer.get("authorId")) && !isAdmin())throw new BusinessException("403","无权删除");mapper.deleteAnswer(id);feedCache.evictKind("qa");}
+            case "delete" -> {if(!user.equals(answer.get("authorId")) && !isAdmin())throw new BusinessException("403","无权删除");mapper.deleteAnswer(id);feedCache.evictPost(questionId,"qa");}
             case "accept" -> {if(!user.equals(q.get("authorId")))throw new BusinessException("403","仅提问者可以采纳回答");mapper.acceptAnswer(questionId,enabled?id:0);}
             default -> throw new BusinessException("400","无效操作");
         }
     }
     public Map<String,Object> home() {
-        var cached = feedCache.getHome();
-        if (cached != null) return cached;
-        Map<String,Object> home = Map.of("announcements",mapper.announcements(),
+        return feedCache.getOrLoadHome(() -> Map.of("announcements",mapper.announcements(),
                 "questionCount",mapper.count("qa",null,null,null,null,null,null,boardId("qa")),
-                "answerCount",mapper.answerCount());
-        feedCache.putHome(home);
-        return home;
+                "answerCount",mapper.answerCount()));
     }
     public List<Map<String,Object>> matches(long id){
         var listing=visible(id);if(!"rental".equals(listing.get("kind")))throw new BusinessException("400","仅支持租房匹配");
@@ -325,7 +336,7 @@ public class MeshContentServiceImpl implements MeshContentService {
     private void checkLength(String value,int max){if(value!=null&&value.length()>max)throw new BusinessException("400","字段长度超过限制 "+max);}
     private void money(java.math.BigDecimal amount){if(amount!=null&&(amount.signum()<0||amount.compareTo(new java.math.BigDecimal("99999999.99"))>0||amount.scale()>2))throw new BusinessException("400","金额不符合要求");}
     @Transactional public void status(long id,String status){String user=actor();var item=visible(id);if(!user.equals(item.get("authorId"))&&!isAdmin())throw new BusinessException("403","仅发布者可以修改状态");String kind=item.get("kind").toString();if(kind.equals("market")&&Set.of("selling","reserved","sold").contains(status))mapper.marketStatus(id,status);else if(kind.equals("rental")&&Set.of("active","closed").contains(status))mapper.rentalStatus(id,status);else throw new BusinessException("400","无效状态");
-        feedCache.evictKind(kind);
+        feedCache.evictPost(id,kind);
     }
     @Transactional public List<Result> batch(List<MeshContentRequest> requests,String requestKey){String user=actor();String key=requestKey==null?UUID.randomUUID().toString():requestKey;if(!key.matches("[a-zA-Z0-9-]{8,64}"))throw new BusinessException("400","无效批次标识");String hash;try{hash=java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(json.writeValueAsBytes(requests)));}catch(Exception e){throw new IllegalStateException(e);}mapper.beginBatch(user,key,hash);var batch=mapper.lockBatch(user,key);if(!hash.equals(batch.get("hash")))throw new BusinessException("409","该批次已用于其他内容");if(batch.get("result")!=null){try{return json.readValue(batch.get("result").toString(),new com.fasterxml.jackson.core.type.TypeReference<List<Result>>(){});}catch(Exception e){throw new IllegalStateException(e);}}if(requests==null||requests.isEmpty()||requests.size()>20)throw new BusinessException("400","每批可发布 1–20 件商品");List<Result> results=new ArrayList<>();for(var r:requests){r.setKind("market");var result=create(r);if(!Set.of("200","3000","3001").contains(result.getCode()))throw new BusinessException(result.getCode(),result.getMsg());results.add(result);}try{mapper.finishBatch(user,key,json.writeValueAsString(results));}catch(Exception e){throw new IllegalStateException(e);}return results;}
 }
