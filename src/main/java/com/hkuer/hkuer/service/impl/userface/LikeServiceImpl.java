@@ -40,7 +40,7 @@ public class LikeServiceImpl implements LikeService {
             return Result.error("400", "targetId不能为空");
         }
 
-        Post post = postMapper.selectByIdForUpdate(targetId);
+        Post post = postMapper.selectById(targetId);
         if (post == null || !Integer.valueOf(1).equals(post.getStatus())) {
             return Result.error("404", "帖子不存在或暂不可见");
         }
@@ -54,12 +54,12 @@ public class LikeServiceImpl implements LikeService {
         int inserted = likeMapper.insertIgnore(like);
         long count = post.getLikeNum() == null ? 0L : post.getLikeNum();
         if (inserted > 0) {
+            if(meshNotifications!=null)meshNotifications.post(targetId,userId,"like","有人赞了你的内容",null);
+            outboxService.append(InteractionEventTypes.POST_LIKE_CHANGED, "POST", targetId.toString(), userId);
             if (postMapper.incrementLikeCount(targetId, 1) != 1) {
                 throw new IllegalStateException("更新点赞数失败");
             }
             count++;
-            if(meshNotifications!=null)meshNotifications.post(targetId,userId,"like","有人赞了你的内容",null);
-            outboxService.append(InteractionEventTypes.POST_LIKE_CHANGED, "POST", targetId.toString(), userId);
         }
         return Result.success(count);
     }
@@ -75,7 +75,7 @@ public class LikeServiceImpl implements LikeService {
             return Result.error("400", "targetId不能为空");
         }
 
-        Post post = postMapper.selectByIdForUpdate(targetId);
+        Post post = postMapper.selectById(targetId);
         if (post == null) {
             return Result.error("404", "帖子不存在");
         }
@@ -85,11 +85,11 @@ public class LikeServiceImpl implements LikeService {
                 .eq(Like::getTargetId, targetId));
         long count = post.getLikeNum() == null ? 0L : post.getLikeNum();
         if (deleted > 0) {
+            outboxService.append(InteractionEventTypes.POST_LIKE_CHANGED, "POST", targetId.toString(), userId);
             if (postMapper.incrementLikeCount(targetId, -1) != 1) {
                 throw new IllegalStateException("更新点赞数失败");
             }
             count = Math.max(0L, count - 1);
-            outboxService.append(InteractionEventTypes.POST_LIKE_CHANGED, "POST", targetId.toString(), userId);
         }
         return Result.success(count);
     }

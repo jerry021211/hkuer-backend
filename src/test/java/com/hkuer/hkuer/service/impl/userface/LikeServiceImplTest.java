@@ -54,7 +54,7 @@ class LikeServiceImplTest {
         Post post = new Post();
         post.setStatus(1);
         post.setLikeNum(10L);
-        when(postMapper.selectByIdForUpdate(100L)).thenReturn(post);
+        when(postMapper.selectById(100L)).thenReturn(post);
         when(likeMapper.insertIgnore(any(Like.class))).thenReturn(1);
         when(postMapper.incrementLikeCount(100L, 1)).thenReturn(1);
 
@@ -62,6 +62,7 @@ class LikeServiceImplTest {
 
         assertEquals("200", result.getCode());
         assertEquals(11L, result.getData());
+        verify(postMapper, never()).selectByIdForUpdate(anyLong());
         verify(postMapper).incrementLikeCount(100L, 1);
         verify(outboxService).append(
                 InteractionEventTypes.POST_LIKE_CHANGED, "POST", "100", "user-1");
@@ -70,8 +71,9 @@ class LikeServiceImplTest {
     @Test
     void pendingPostCannotReceiveNewLikes() {
         Post post = new Post(); post.setStatus(4);
-        when(postMapper.selectByIdForUpdate(100L)).thenReturn(post);
+        when(postMapper.selectById(100L)).thenReturn(post);
         assertEquals("404",likeService.like(100L).getCode());
+        verify(postMapper, never()).selectByIdForUpdate(anyLong());
         verify(likeMapper,never()).insertIgnore(any());
     }
 
@@ -80,13 +82,14 @@ class LikeServiceImplTest {
         Post post = new Post();
         post.setStatus(1);
         post.setLikeNum(10L);
-        when(postMapper.selectByIdForUpdate(100L)).thenReturn(post);
+        when(postMapper.selectById(100L)).thenReturn(post);
         when(likeMapper.insertIgnore(any(Like.class))).thenReturn(0);
 
         Result result = likeService.like(100L);
 
         assertEquals("200", result.getCode());
         assertEquals(10L, result.getData());
+        verify(postMapper, never()).selectByIdForUpdate(anyLong());
         verify(postMapper, never()).incrementLikeCount(anyLong(), anyLong());
         verify(outboxService, never()).append(anyString(), anyString(), anyString(), anyString());
     }

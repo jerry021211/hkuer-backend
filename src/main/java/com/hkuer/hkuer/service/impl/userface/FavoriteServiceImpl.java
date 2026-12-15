@@ -38,7 +38,7 @@ public class FavoriteServiceImpl implements FavoriteService {
             return Result.error("400", "targetId不能为空");
         }
 
-        Post post = postMapper.selectByIdForUpdate(targetId);
+        Post post = postMapper.selectById(targetId);
         if (post == null || !Integer.valueOf(1).equals(post.getStatus())) {
             return Result.error("404", "帖子不存在或暂不可见");
         }
@@ -52,11 +52,11 @@ public class FavoriteServiceImpl implements FavoriteService {
         int inserted = favoriteMapper.insertIgnore(favorite);
         long count = post.getFavNum() == null ? 0L : post.getFavNum();
         if (inserted > 0) {
+            outboxService.append(InteractionEventTypes.POST_FAVORITE_CHANGED, "POST", targetId.toString(), userId);
             if (postMapper.incrementFavoriteCount(targetId, 1) != 1) {
                 throw new IllegalStateException("更新收藏数失败");
             }
             count++;
-            outboxService.append(InteractionEventTypes.POST_FAVORITE_CHANGED, "POST", targetId.toString(), userId);
         }
         return Result.success(count);
     }
@@ -72,7 +72,7 @@ public class FavoriteServiceImpl implements FavoriteService {
             return Result.error("400", "targetId不能为空");
         }
 
-        Post post = postMapper.selectByIdForUpdate(targetId);
+        Post post = postMapper.selectById(targetId);
         if (post == null) {
             return Result.error("404", "帖子不存在");
         }
@@ -82,11 +82,11 @@ public class FavoriteServiceImpl implements FavoriteService {
                 .eq(Favorite::getTargetId, targetId));
         long count = post.getFavNum() == null ? 0L : post.getFavNum();
         if (deleted > 0) {
+            outboxService.append(InteractionEventTypes.POST_FAVORITE_CHANGED, "POST", targetId.toString(), userId);
             if (postMapper.incrementFavoriteCount(targetId, -1) != 1) {
                 throw new IllegalStateException("更新收藏数失败");
             }
             count = Math.max(0L, count - 1);
-            outboxService.append(InteractionEventTypes.POST_FAVORITE_CHANGED, "POST", targetId.toString(), userId);
         }
         return Result.success(count);
     }
