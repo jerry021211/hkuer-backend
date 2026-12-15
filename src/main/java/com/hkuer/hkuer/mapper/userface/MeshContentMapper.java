@@ -30,7 +30,7 @@ public interface MeshContentMapper {
               </when>
             </choose>)
         </if>
-        <if test="tag != null and tag != ''">AND JSON_CONTAINS(m.tags,JSON_QUOTE(#{tag}))</if>
+        <if test="tag != null and tag != ''">AND EXISTS (SELECT 1 FROM post_tag pt WHERE pt.post_id=p.id AND pt.tag=#{tag})</if>
         <if test="category != null and category != ''">AND m.category=#{category}</if>
         <if test="region != null and region != ''">
           AND <choose>
@@ -45,7 +45,7 @@ public interface MeshContentMapper {
         <if test="author != null and author != ''">AND p.author_id=#{author} AND m.anonymous=false</if>
         """;
     String COLUMNS="""
-        SELECT CAST(p.id AS CHAR) id,p.title,p.content_version contentVersion,c.content_md content,p.status,p.created_at createdAt,p.author_id authorId,
+        SELECT CAST(p.id AS CHAR) id,p.title,p.content_version contentVersion,c.content_md content,p.status,p.is_top isTop,p.created_at createdAt,p.author_id authorId,
         u.nickname authorName,u.avatar authorAvatar,p.like_num likeCount,p.fav_num favoriteCount,p.view_count viewCount,
         m.kind,m.category,m.anonymous,m.images,m.tags,m.region,m.rating,m.company,m.role,CAST(m.course_id AS CHAR) courseId
         """;
@@ -67,17 +67,37 @@ public interface MeshContentMapper {
     String PAGE_ORDER = " p.is_top DESC,p.created_at DESC,p.id DESC LIMIT #{size} OFFSET #{offset}";
     String IDS = "<foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach>";
 
-    @Select("<script>"+COLUMNS
+    String FEED_SELECT = COLUMNS
         +"<if test=\"kind == 'market'\">,"+MARKET_COLUMNS+"</if>"
         +"<if test=\"kind == 'rental'\">,"+RENTAL_COLUMNS+"</if>"
         +BASE+CONTENT+AUTHOR
         +"<if test=\"kind == 'market'\">"+MARKET+"</if>"
         +"<if test=\"kind == 'rental'\"> LEFT JOIN rental_post rp ON rp.post_id=p.id </if>"
-        +FILTER+" ORDER BY <if test=\"kind == 'market'\">"+PRICE_ORDER+"</if>"+PAGE_ORDER+"</script>")
+        +FILTER;
+
+    @Select("<script>"+FEED_SELECT+" ORDER BY <if test=\"kind == 'market'\">"+PRICE_ORDER+"</if>"+PAGE_ORDER+"</script>")
     List<Map<String,Object>> feed(@Param("kind") String kind,@Param("keyword") String keyword,@Param("tag") String tag,
         @Param("category") String category,@Param("author") String author,@Param("region") String region,
         @Param("courseId") Long courseId,@Param("boardId") Long boardId,@Param("sort") String sort,
         @Param("size") int size,@Param("offset") int offset);
+
+    @Select("<script>"+FEED_SELECT+"""
+        AND (p.is_top &lt; #{cursorTop}
+          OR (p.is_top = #{cursorTop} AND p.created_at &lt; #{cursorCreatedAt})
+          OR (p.is_top = #{cursorTop} AND p.created_at = #{cursorCreatedAt} AND p.id &lt; #{cursorId}))
+        ORDER BY p.is_top DESC, p.created_at DESC, p.id DESC LIMIT #{limit}
+        </script>
+        """)
+    List<Map<String,Object>> feedCursor(@Param("kind") String kind,@Param("keyword") String keyword,@Param("tag") String tag,
+        @Param("category") String category,@Param("author") String author,@Param("region") String region,
+        @Param("courseId") Long courseId,@Param("boardId") Long boardId,@Param("cursorTop") int cursorTop,
+        @Param("cursorCreatedAt") java.time.LocalDateTime cursorCreatedAt,@Param("cursorId") long cursorId,@Param("limit") int limit);
+
+    @Delete("DELETE FROM post_tag WHERE post_id=#{postId}")
+    void deletePostTags(@Param("postId") long postId);
+
+    @Insert("<script>INSERT IGNORE INTO post_tag(tag,post_id) VALUES <foreach collection='tags' item='t' separator=','>(#{t},#{postId})</foreach></script>")
+    void insertPostTags(@Param("postId") long postId,@Param("tags") List<String> tags);
 
     @Select("<script>SELECT COUNT(*) "+BASE
         +"<if test=\"keyword != null and keyword != ''\">"+CONTENT

@@ -14,6 +14,7 @@ import org.jsoup.Jsoup;
 public class MeshNotificationService {
     private final MeshContentMapper content;
     private final SnowflakeIdGenerator ids;
+    private final MeshUnreadCacheService unreadCache;
 
     public void post(long id, String actor, String kind, String title, String text) {
         post(id, actor, kind, title, text, null);
@@ -36,5 +37,6 @@ public class MeshNotificationService {
         String summary = Jsoup.parse(text == null ? post.get("title").toString() : text).text();
         content.notify(ids.nextId(), recipient, actor, kind, title,
                 summary.substring(0, Math.min(200, summary.length())), pathOverride == null ? path : pathOverride);
+        unreadCache.evict(recipient);
     }
 }

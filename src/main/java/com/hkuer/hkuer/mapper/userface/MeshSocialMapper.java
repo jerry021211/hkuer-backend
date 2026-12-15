@@ -64,7 +64,27 @@ public interface MeshSocialMapper {
  @Select("SELECT CAST(id AS CHAR) FROM chat_message WHERE sender_id=#{user} AND client_id=#{clientId} AND conversation_id=#{conversation}") String existingMessage(@Param("user")String user,@Param("clientId")String clientId,@Param("conversation")long conversation);
  @Insert("INSERT INTO chat_message(id,conversation_id,sender_id,content,client_id) VALUES(#{id},#{conversation},#{user},#{content},#{clientId})") void message(@Param("id")long id,@Param("conversation")long conversation,@Param("user")String user,@Param("content")String content,@Param("clientId")String clientId);
  @Update("UPDATE conversation SET updated_at=NOW() WHERE id=#{id}") void touch(long id);
- @Update("UPDATE conversation_member SET last_read_id=GREATEST(last_read_id,COALESCE((SELECT MAX(id) FROM chat_message WHERE conversation_id=#{id} AND (#{lastId}=0 OR id <= #{lastId})),0)) WHERE conversation_id=#{id} AND user_id=#{user}") void read(@Param("id")long id,@Param("user")String user,@Param("lastId")long lastId);
+ @Update("""
+     UPDATE conversation_member cm
+     JOIN (SELECT COALESCE(MAX(id), 0) max_id FROM chat_message
+           WHERE conversation_id=#{id} AND (#{lastId}=0 OR id <= #{lastId})) t
+     SET cm.last_read_id = t.max_id
+     WHERE cm.conversation_id=#{id} AND cm.user_id=#{user} AND cm.last_read_id < t.max_id
+     """)
+ int read(@Param("id")long id,@Param("user")String user,@Param("lastId")long lastId);
+ @Select("SELECT IF(user_low=#{user}, user_high, user_low) FROM conversation WHERE id=#{id}")
+ String peerId(@Param("id") long id,@Param("user") String user);
+ @Select("""
+     SELECT COUNT(*) FROM conversation_member m JOIN chat_message msg ON msg.conversation_id=m.conversation_id
+     WHERE m.user_id=#{user} AND msg.id > m.last_read_id AND msg.sender_id != #{user}
+     """)
+ long unreadChatCount(@Param("user") String user);
+ @Select("""
+     SELECT COALESCE(SUM(CASE WHEN kind='system' THEN 1 ELSE 0 END),0) systemUnread,
+            COALESCE(SUM(CASE WHEN kind!='system' THEN 1 ELSE 0 END),0) noticeUnread
+     FROM notification WHERE user_id=#{user} AND is_read=false
+     """)
+ Map<String,Object> unreadNotificationCounts(@Param("user") String user);
  @Select("SELECT CAST(id AS CHAR) id,kind,title,content,target_path targetPath,is_read isRead,created_at createdAt FROM notification WHERE user_id=#{user} AND ((#{kind}='system' AND kind='system') OR (#{kind}!='system' AND kind!='system')) ORDER BY id DESC LIMIT #{size} OFFSET #{offset}") List<Map<String,Object>> notifications(@Param("user")String user,@Param("kind")String kind,@Param("size")int size,@Param("offset")int offset);
  @Select("SELECT COUNT(*) FROM notification WHERE user_id=#{user} AND ((#{kind}='system' AND kind='system') OR (#{kind}!='system' AND kind!='system'))") long notificationCount(@Param("user")String user,@Param("kind")String kind);
  @Update("UPDATE notification SET is_read=true WHERE user_id=#{user} AND (#{id}=0 OR id=#{id})") void readNotification(@Param("user")String user,@Param("id")long id);

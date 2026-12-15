@@ -2,6 +2,7 @@ package com.hkuer.hkuer.service.userface;
 import java.util.*;
 import com.hkuer.hkuer.entity.VO.MeshPage;
 public interface MeshSocialService {
+ Map<String,Long> unread();
  Map<String,Object> profile(String id);void updateProfile(Map<String,Object> profile);
  MeshPage<Map<String,Object>> profileContent(String id,String section,String filter,int current,int size);
  List<Map<String,Object>> conversations();String conversation(String peer,long context);

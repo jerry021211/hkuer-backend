@@ -7,6 +7,7 @@ import java.util.Map;
 @RestController @RequestMapping("/mesh") @RequiredArgsConstructor
 public class MeshSocialController {
  private final MeshSocialService service;
+ @GetMapping("/unread")public Result unread(){return Result.success(service.unread());}
  @GetMapping("/public/users/{id}")public Result profile(@PathVariable String id){return Result.success(service.profile(id));}
  @GetMapping("/public/users/{id}/content")public Result profileContent(@PathVariable String id,@RequestParam(defaultValue="public")String section,@RequestParam(defaultValue="")String filter,@RequestParam(defaultValue="1")int current,@RequestParam(defaultValue="20")int size){return Result.success(service.profileContent(id,section,filter,current,size));}
  @PostMapping("/profile")public Result profile(@RequestBody Map<String,Object> p){service.updateProfile(p);return Result.success();}

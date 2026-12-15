@@ -59,7 +59,8 @@ public class MeshFeedCacheService {
         var page = cache.getOrLoad(FEED_NS, key(kind,current), PAGE, loader,
                 value -> value.records().stream().allMatch(MeshFeedCacheService::publicRow));
         var rows = page.records().stream().<Map<String,Object>>map(LinkedHashMap::new).toList();
-        return new MeshPage<>(rows, page.total(), page.current(), page.size(), page.pages());
+        return new MeshPage<>(rows, page.total(), page.current(), page.size(), page.pages(),
+                page.nextCursor(), page.hasMore());
     }
 
     public Map<String,Object> getOrLoadDetail(long postId, Supplier<Map<String,Object>> loader) {

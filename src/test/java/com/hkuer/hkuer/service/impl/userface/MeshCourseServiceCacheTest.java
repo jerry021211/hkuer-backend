@@ -84,6 +84,12 @@ class MeshCourseServiceCacheTest {
         verify(mapper,never()).bookmarkedCourseIds(anyList(),isNull());
     }
 
+    @Test void homepageWidgetHitsCacheAtSizeTen() {
+        for (int i=0; i<2; i++) service.list("","","","","",false,"code",1,10);
+        verify(mapper).list("","","","","",false,null,"code",10,0);
+        verify(mapper).count("","","","","",false,null);
+    }
+
     @Test void personalAndSearchPagesBypassCache() {
         UserContext.setCurrentUserId("a");
         for (int i=0; i<2; i++) {
@@ -93,7 +99,7 @@ class MeshCourseServiceCacheTest {
         verify(mapper,times(2)).list("","","","UG","COMP",true,"a","code",24,0);
         verify(mapper,times(2)).list("","","graph","UG","COMP",false,"a","code",24,0);
         verifyNoInteractions(values);
-        for (int size : List.of(1,20,24,50)) assertTrue(cache.eligibleList(""," ","",false,3,size));
+        for (int size : List.of(1,10,20,24,50)) assertTrue(cache.eligibleList(""," ","",false,3,size));
         assertFalse(cache.eligibleList("","","",false,4,24));
         assertFalse(cache.eligibleList("","","",false,1,25));
         assertFalse(cache.eligibleList("COMP","","",false,1,24));

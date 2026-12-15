@@ -21,7 +21,7 @@ public class MeshCourseCacheService {
     private static final String LIST = "course:list";
     private static final String SUBJECTS = "course:subjects";
     private static final String GEN = "hkuer:cache:course:gen";
-    private static final Set<Integer> SIZES = Set.of(1,20,24,50);
+    private static final Set<Integer> SIZES = Set.of(1,10,20,24,50);
     private static final TypeReference<MeshPage<Map<String,Object>>> PAGE = new TypeReference<>() {};
     private static final TypeReference<List<Map<String,Object>>> ROWS = new TypeReference<>() {};
     private final MultiLevelCacheService cache;
@@ -63,7 +63,8 @@ public class MeshCourseCacheService {
         String key = "hkuer:cache:course:list:" + gen + ":" + part(level) + ":" + part(subject) + ":" + part(sort)
                 + ":p" + current + ":s" + size;
         var page = gen == null ? loader.get() : cache.getOrLoad(LIST,key,PAGE,loader);
-        return new MeshPage<>(copy(page.records()), page.total(), page.current(), page.size(), page.pages());
+        return new MeshPage<>(copy(page.records()), page.total(), page.current(), page.size(), page.pages(),
+                page.nextCursor(), page.hasMore());
     }
 
     public List<Map<String,Object>> getOrLoadSubjects(String level, Supplier<List<Map<String,Object>>> loader) {

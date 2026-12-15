@@ -24,7 +24,16 @@ public class MeshContentController {
             condition = "#keyword != null && !#keyword.isBlank()")
     @GetMapping("/public/content") public Result feed(@RequestParam(defaultValue="") String kind,@RequestParam(defaultValue="") String keyword,
         @RequestParam(defaultValue="") String tag,@RequestParam(defaultValue="") String category,@RequestParam(defaultValue="") String author,@RequestParam(defaultValue="") String region,@RequestParam(required=false) Long courseId,
-        @RequestParam(defaultValue="latest") String sort,@RequestParam(defaultValue="1") int current,@RequestParam(defaultValue="20") int size){return Result.success(service.feed(kind,keyword,tag,category,author,region,courseId,sort,current,size));}
+        @RequestParam(defaultValue="latest") String sort,@RequestParam(defaultValue="1") int current,@RequestParam(defaultValue="20") int size,
+        @RequestParam(required=false) String cursor) {
+        return Result.success(service.feed(kind,keyword,tag,category,author,region,courseId,sort,current,size,cursor));
+    }
+    @RateLimit(key = "content:search", capacity = 30, refillTokens = 30, dimension = RateLimit.Dimension.USER,
+            condition = "#keyword != null && !#keyword.isBlank()")
+    public Result feed(String kind,String keyword,String tag,String category,String author,String region,Long courseId,
+            String sort,int current,int size) {
+        return feed(kind,keyword,tag,category,author,region,courseId,sort,current,size,null);
+    }
     @GetMapping("/public/content/{id}") public Result detail(@PathVariable long id){return Result.success(service.detail(id));}
     @RateLimit(key = "content:create", capacity = 10, refillTokens = 10, dimension = RateLimit.Dimension.USER)
     @PostMapping("/content") public Result create(@RequestBody MeshContentRequest request){return service.create(request);}

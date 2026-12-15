@@ -4,7 +4,12 @@ import com.hkuer.hkuer.entity.DTO.MeshContentRequest;
 import com.hkuer.hkuer.entity.VO.MeshPage;
 import java.util.*;
 public interface MeshContentService {
-    MeshPage<Map<String,Object>> feed(String kind,String keyword,String tag,String category,String author,String region,Long courseId,String sort,int current,int size);
+    default MeshPage<Map<String,Object>> feed(String kind,String keyword,String tag,String category,String author,
+            String region,Long courseId,String sort,int current,int size) {
+        return feed(kind,keyword,tag,category,author,region,courseId,sort,current,size,null);
+    }
+    MeshPage<Map<String,Object>> feed(String kind,String keyword,String tag,String category,String author,
+            String region,Long courseId,String sort,int current,int size,String cursor);
     Map<String,Object> detail(long id);
     Result create(MeshContentRequest request);
     Map<String,Object> editable(long id);

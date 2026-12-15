@@ -14,10 +14,15 @@ import com.hkuer.hkuer.exception.BusinessException;
 import com.hkuer.hkuer.utils.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.jsoup.Jsoup;
 import org.jsoup.safety.Safelist;
+import java.nio.charset.StandardCharsets;
+import java.sql.Timestamp;
+import java.time.DateTimeException;
+import java.time.LocalDateTime;
 import java.util.*;
 
 @Service @RequiredArgsConstructor
@@ -36,6 +41,7 @@ public class MeshContentServiceImpl implements MeshContentService {
     private final InteractionCacheService interactionCache;
     private final BoardMapper boards;
     private final MeshFeedCacheService feedCache;
+    @Autowired(required=false) private MeshUnreadCacheService unreadCache;
     private final Map<String,Long> boardIds = new ConcurrentHashMap<>();
 
     private Long boardId(String kind) {
@@ -49,13 +55,51 @@ public class MeshContentServiceImpl implements MeshContentService {
     public Map<String,Object> pageFeedback(String page){checkPage(page);var result=mapper.pageFeedback(page,UserContext.getCurrentUserId());result.put("helpful",((Number)result.get("helpful")).intValue()>0);return result;}
     @Transactional public void pageFeedback(String page,boolean helpful){checkPage(page);String user=actor();if(helpful)mapper.addPageFeedback(page,user);else mapper.removePageFeedback(page,user);}
 
-    public MeshPage<Map<String,Object>> feed(String kind,String keyword,String tag,String category,String author,String region,Long courseId,String sort,int current,int size) {
+    record Cursor(int isTop, LocalDateTime createdAt, long id) {}
+
+    static String encodeCursor(Map<String,Object> row) {
+        LocalDateTime created = switch (row.get("createdAt")) {
+            case LocalDateTime time -> time;
+            case Timestamp timestamp -> timestamp.toLocalDateTime();
+            default -> LocalDateTime.parse(row.get("createdAt").toString());
+        };
+        String raw = row.get("isTop") + "|" + created + "|" + postId(row);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(raw.getBytes(StandardCharsets.UTF_8));
+    }
+
+    static Cursor decodeCursor(String cursor) {
+        try {
+            String raw = new String(Base64.getUrlDecoder().decode(cursor),StandardCharsets.UTF_8);
+            String[] fields = raw.split("\\|",-1);
+            if (fields.length != 3) throw new IllegalArgumentException();
+            int top = Integer.parseInt(fields[0]);
+            long id = Long.parseLong(fields[2]);
+            if ((top != 0 && top != 1) || id <= 0) throw new IllegalArgumentException();
+            return new Cursor(top,LocalDateTime.parse(fields[1]),id);
+        } catch (IllegalArgumentException | DateTimeException e) {
+            throw new BusinessException("400","无效的分页游标");
+        }
+    }
+
+    public MeshPage<Map<String,Object>> feed(String kind,String keyword,String tag,String category,String author,
+            String region,Long courseId,String sort,int current,int size,String cursor) {
         int pageNo = Math.max(1,Math.min(current,10000));
         int limit = Math.max(1,Math.min(size,50));
-        boolean cacheable = MeshFeedCacheService.eligible(kind,keyword,tag,category,author,region,courseId,sort,pageNo,limit);
-        var page = cacheable
-                ? feedCache.getOrLoadFeed(kind,pageNo,() -> loadFeed(kind,"","","","","",null,sort,pageNo,limit))
-                : loadFeed(kind,keyword,tag,category,author,region,courseId,sort,pageNo,limit);
+        MeshPage<Map<String,Object>> page;
+        if (cursor != null && !cursor.isBlank()) {
+            if (!"latest".equals(sort)) throw new BusinessException("400","游标分页仅支持默认排序");
+            Cursor after = decodeCursor(cursor);
+            var rows = mapper.feedCursor(kind,keyword,tag,category,author,region,courseId,boardId(kind),
+                    after.isTop(),after.createdAt(),after.id(),limit+1);
+            boolean more = rows.size() > limit;
+            if (more) rows = rows.subList(0,limit);
+            hydrate(rows,kind == null || kind.isEmpty());
+            page = new MeshPage<>(rows,-1L,1,limit,0L,more ? encodeCursor(rows.getLast()) : null,more);
+        } else if (MeshFeedCacheService.eligible(kind,keyword,tag,category,author,region,courseId,sort,pageNo,limit)) {
+            page = feedCache.getOrLoadFeed(kind,pageNo,() -> loadFeed(kind,"","","","","",null,sort,pageNo,limit));
+        } else {
+            page = loadFeed(kind,keyword,tag,category,author,region,courseId,sort,pageNo,limit);
+        }
         fillPostStates(page.records());
         page.records().forEach(this::prepare);
         return page;
@@ -75,6 +119,11 @@ public class MeshContentServiceImpl implements MeshContentService {
         }
         hydrate(rows,global);
         long total = mapper.count(kind,keyword,tag,category,author,region,courseId,board);
+        if ("latest".equals(sort)) {
+            boolean more = (long)current * size < total;
+            String next = more && !rows.isEmpty() ? encodeCursor(rows.getLast()) : null;
+            return new MeshPage<>(rows,total,current,size,(total+size-1)/size,next,more);
+        }
         return new MeshPage<>(rows,total,current,size);
     }
 
@@ -195,8 +244,10 @@ public class MeshContentServiceImpl implements MeshContentService {
         if(r.getRoomTypes()==null)r.setRoomTypes(List.of());if(r.getHabits()==null)r.setHabits(List.of());
         if(r.getRoomTypes().size()>10||r.getHabits().size()>10||java.util.stream.Stream.concat(r.getRoomTypes().stream(),r.getHabits().stream()).anyMatch(v->v==null||v.isBlank()||v.length()>32))throw new BusinessException("400","房型或生活习惯格式不正确");
         checkLength(r.getRegion(),64);checkLength(r.getCategory(),32);checkLength(r.getCompany(),100);checkLength(r.getRole(),100);checkLength(r.getBrand(),64);checkLength(r.getTradeLocation(),100);checkLength(r.getConditionLabel(),32);checkLength(r.getLeaseTerm(),32);checkLength(r.getGender(),32);
-        if(r.getTags()==null)r.setTags(List.of()); if(r.getImages()==null)r.setImages(List.of());
-        if(r.getTags().size()>("life".equals(r.getKind())?10:5) || r.getTags().stream().anyMatch(t -> t==null || t.isBlank() || t.length()>30))throw new BusinessException("400","标签数量或长度不符合要求");
+        if(r.getImages()==null)r.setImages(List.of());
+        r.setTags(r.getTags()==null ? List.of() : r.getTags().stream().filter(Objects::nonNull)
+                .map(String::trim).filter(t -> !t.isBlank()).distinct().toList());
+        if(r.getTags().size()>("life".equals(r.getKind())?10:5) || r.getTags().stream().anyMatch(t -> t.length()>30))throw new BusinessException("400","标签数量或长度不符合要求");
         if("qa".equals(r.getKind()) && r.getTags().isEmpty())throw new BusinessException("400","请选择至少一个标签");
         if(r.getImages().size()>("qa".equals(r.getKind())?2:9) || ("life".equals(r.getKind()) && r.getImages().isEmpty()))throw new BusinessException("400","图片数量不符合要求");
         for(String image:r.getImages())if(image==null || !image.matches("(/java/media/[a-f0-9-]+\\.(jpg|png|gif)|https://[^\\s<>\"']+)"))throw new BusinessException("400","图片地址不正确");
@@ -232,6 +283,7 @@ public class MeshContentServiceImpl implements MeshContentService {
         if(!Set.of("200","3000","3001").contains(result.getCode())) return result;
         long id=((Number)result.getData()).longValue();
         try {mapper.insertMeta(id,r,json.writeValueAsString(r.getImages()),json.writeValueAsString(r.getTags()));
+            if (!r.getTags().isEmpty()) mapper.insertPostTags(id,r.getTags());
             if("market".equals(r.getKind()))mapper.market(id,r);
             if("rental".equals(r.getKind()))mapper.rental(id,r,json.writeValueAsString(r.getRoomTypes()),json.writeValueAsString(r.getHabits()));
         }
@@ -261,6 +313,8 @@ public class MeshContentServiceImpl implements MeshContentService {
         if(!Set.of("200","3000","3001").contains(result.getCode()))return result;
         try {
             mapper.updateMeta(id,r,json.writeValueAsString(r.getImages()),json.writeValueAsString(r.getTags()));
+            mapper.deletePostTags(id);
+            if (!r.getTags().isEmpty()) mapper.insertPostTags(id,r.getTags());
             if("market".equals(r.getKind()))mapper.updateMarket(id,r);
             if("rental".equals(r.getKind()))mapper.updateRental(id,r,json.writeValueAsString(r.getRoomTypes()),json.writeValueAsString(r.getHabits()));
         } catch(com.fasterxml.jackson.core.JsonProcessingException e){throw new IllegalStateException(e);}
@@ -278,7 +332,13 @@ public class MeshContentServiceImpl implements MeshContentService {
         if(content==null || content.isBlank() || content.length()>10000)throw new BusinessException("400","回答需为 1–10000 字");
         String safe=Jsoup.clean(content,Safelist.basic());if(Jsoup.parse(safe).text().isBlank())throw new BusinessException("400","回答不能为空");
         long answerId=ids.nextId();mapper.answer(answerId,id,user,safe,anonymous);
-        if(!user.equals(question.get("authorId")))mapper.notify(ids.nextId(),question.get("authorId").toString(),anonymous?null:user,"answer","你的问题有了新回答",Jsoup.parse(safe).text().substring(0,Math.min(200,Jsoup.parse(safe).text().length())),"/question/"+id);
+        String authorId = question.get("authorId").toString();
+        if (!user.equals(authorId)) {
+            String text = Jsoup.parse(safe).text();
+            mapper.notify(ids.nextId(),authorId,anonymous?null:user,"answer","你的问题有了新回答",
+                    text.substring(0,Math.min(200,text.length())),"/question/"+id);
+            if (unreadCache != null) unreadCache.evict(authorId);
+        }
         feedCache.evictPost(id,"qa");
         return Long.toString(answerId);
     }
