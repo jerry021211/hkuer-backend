@@ -38,7 +38,7 @@ class MeshContentServiceFeedTest {
     private final ObjectMapper json = new ObjectMapper();
     private final MeshFeedCacheService cache = new MeshFeedCacheService(redis,json);
     private final MeshContentServiceImpl service = new MeshContentServiceImpl(mock(PostSubmissionService.class),
-            mapper,mock(UserMapper.class),posts,mock(MuteService.class),mock(ContentSecurityService.class),
+            mapper,mock(UserMapper.class),posts,mock(MuteService.class),
             mock(SnowflakeIdGenerator.class),json,mock(ViewCountService.class),null,null,null,states,boards,cache);
     private static final String HOME = "hkuer:cache:mesh:home";
     private static final String QA = "hkuer:cache:mesh:feed:qa:p1:s20";

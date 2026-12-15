@@ -27,7 +27,6 @@ public class MeshContentServiceImpl implements MeshContentService {
     private final UserMapper userMapper;
     private final PostService postService;
     private final MuteService muteService;
-    private final ContentSecurityService contentSecurityService;
     private final SnowflakeIdGenerator ids;
     private final ObjectMapper json;
     private final ViewCountService views;
@@ -264,7 +263,6 @@ public class MeshContentServiceImpl implements MeshContentService {
         if(!"qa".equals(question.get("kind")) || ((Number)question.get("status")).intValue()!=1)throw new BusinessException("400","仅可回答已发布的问题");
         if(content==null || content.isBlank() || content.length()>10000)throw new BusinessException("400","回答需为 1–10000 字");
         String safe=Jsoup.clean(content,Safelist.basic());if(Jsoup.parse(safe).text().isBlank())throw new BusinessException("400","回答不能为空");
-        contentSecurityService.checkText(Jsoup.parse(safe).text());
         long answerId=ids.nextId();mapper.answer(answerId,id,user,safe,anonymous);
         if(!user.equals(question.get("authorId")))mapper.notify(ids.nextId(),question.get("authorId").toString(),anonymous?null:user,"answer","你的问题有了新回答",Jsoup.parse(safe).text().substring(0,Math.min(200,Jsoup.parse(safe).text().length())),"/question/"+id);
         feedCache.evictKind("qa");
@@ -279,7 +277,7 @@ public class MeshContentServiceImpl implements MeshContentService {
         if(content==null||content.isBlank()||content.length()>10000)throw new BusinessException("400","回答需为 1–10000 字");
         String safe=Jsoup.clean(content,Safelist.basic());
         if(Jsoup.parse(safe).text().isBlank())throw new BusinessException("400","回答不能为空");
-        contentSecurityService.checkText(Jsoup.parse(safe).text());mapper.updateAnswer(id,safe,anonymous);
+        mapper.updateAnswer(id,safe,anonymous);
         feedCache.evictKind("qa");
     }
     @Transactional public void interact(long id,String kind,boolean enabled){String user=actor();var q=visible(id);if(!"qa".equals(q.get("kind")) || !Set.of("same","watch","dislike").contains(kind))throw new BusinessException("400","互动类型无效");if(enabled)mapper.follow(id,user,kind);else mapper.unfollow(id,user,kind);
