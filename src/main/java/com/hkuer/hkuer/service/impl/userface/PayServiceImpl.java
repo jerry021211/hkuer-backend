@@ -3,6 +3,7 @@ package com.hkuer.hkuer.service.impl.userface;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.http.HttpUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hkuer.hkuer.common.Result;
@@ -354,10 +355,9 @@ public class PayServiceImpl implements PayService {
                 throw new IllegalStateException("帖子状态不允许支付发布");
             }
 
-            Post updatePost = new Post();
-            updatePost.setId(post.getId());
-            updatePost.setStatus(1);
-            if (postMapper.updateById(updatePost) != 1) {
+            if (postMapper.update(null, new LambdaUpdateWrapper<Post>()
+                    .eq(Post::getId, post.getId())
+                    .set(Post::getStatus, 1)) != 1) {
                 throw new IllegalStateException("发布付费帖子失败");
             }
             return;
@@ -371,11 +371,10 @@ public class PayServiceImpl implements PayService {
                 return;
             }
 
-            Post updatePost = new Post();
-            updatePost.setId(post.getId());
-            updatePost.setIsTop(1);
-            updatePost.setTopTime(LocalDateTime.now().withNano(0));
-            if (postMapper.updateById(updatePost) != 1) {
+            if (postMapper.update(null, new LambdaUpdateWrapper<Post>()
+                    .eq(Post::getId, post.getId())
+                    .set(Post::getIsTop, 1)
+                    .set(Post::getTopTime, LocalDateTime.now().withNano(0))) != 1) {
                 throw new IllegalStateException("付费置顶帖子失败");
             }
             return;

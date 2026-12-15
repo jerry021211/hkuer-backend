@@ -850,15 +850,19 @@ public class PostServiceImpl implements PostService {
             return 0;
         }
 
-        // 批量更新：将 is_top 设为 0，top_time 设为 null
+        // 更新时复核过期条件，避免取消查询后重新置顶的帖子。
         int count = 0;
         for (Post post : expiredTopPosts) {
-            Post updatePost = new Post();
-            updatePost.setId(post.getId());
-            updatePost.setIsTop(0);
-            postMapper.updateById(updatePost);
-            count++;
-            log.info("帖子 {} 置顶已过期，自动恢复为普通状态", post.getId());
+            int changed = postMapper.update(null, new LambdaUpdateWrapper<Post>()
+                    .eq(Post::getId, post.getId())
+                    .eq(Post::getIsTop, 1)
+                    .lt(Post::getTopTime, threeDaysAgo)
+                    .set(Post::getIsTop, 0)
+                    .set(Post::getTopTime, null));
+            if (changed == 1) {
+                count++;
+                log.info("帖子 {} 置顶已过期，自动恢复为普通状态", post.getId());
+            }
         }
 
         log.info("清理过期置顶帖子完成，共清理 {} 条", count);
