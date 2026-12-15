@@ -49,6 +49,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 @Slf4j
 @RequiredArgsConstructor
 public class PostServiceImpl implements PostService {
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private MeshFeedCacheService feedCache;
     @org.springframework.beans.factory.annotation.Autowired
     private SnowflakeIdGenerator idGenerator;
 
@@ -265,6 +266,7 @@ public class PostServiceImpl implements PostService {
         int result = postMapper.deleteById(postId);
 
         if (result > 0) {
+            if (feedCache != null) feedCache.evictAll();
             return Result.success("删除成功");
         } else {
             return Result.error("500", "删除失败");
@@ -826,6 +828,7 @@ public class PostServiceImpl implements PostService {
                         .set(Post::getIsTop, 0)
                         .set(Post::getTopTime, null));
         if (result > 0) {
+            if (feedCache != null) feedCache.evictAll();
             log.info("管理员 {} 已取消帖子 {} 的置顶", currentUserId, postId);
             return Result.success("取消置顶成功");
         } else {
@@ -865,6 +868,7 @@ public class PostServiceImpl implements PostService {
             }
         }
 
+        if (count > 0 && feedCache != null) feedCache.evictAll();
         log.info("清理过期置顶帖子完成，共清理 {} 条", count);
         return count;
     }

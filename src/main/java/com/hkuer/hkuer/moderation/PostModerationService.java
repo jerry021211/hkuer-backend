@@ -8,6 +8,7 @@ import com.hkuer.hkuer.mapper.userface.ContentModerationMapper;
 import com.hkuer.hkuer.mapper.userface.PostMapper;
 import com.hkuer.hkuer.mapper.userface.UserMapper;
 import com.hkuer.hkuer.messaging.InteractionOutboxService;
+import com.hkuer.hkuer.service.impl.userface.MeshFeedCacheService;
 import com.hkuer.hkuer.service.impl.userface.MeshNotificationService;
 import com.hkuer.hkuer.utils.UserContext;
 import lombok.RequiredArgsConstructor;
@@ -35,6 +36,7 @@ public class PostModerationService {
     private final InteractionOutboxService outbox;
     private final TransactionTemplate transactions;
     private final ObjectProvider<MeshNotificationService> notifications;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private MeshFeedCacheService feedCache;
     private final com.hkuer.hkuer.mapper.userface.MeshAdminMapper audit;
     private final com.hkuer.hkuer.utils.SnowflakeIdGenerator ids;
     private final com.hkuer.hkuer.service.userface.AdSensitiveWordService adWords;
@@ -125,6 +127,7 @@ public class PostModerationService {
                         .eq(Post::getContentVersion, task.getContentVersion()).eq(Post::getStatus, PENDING)
                         .set(Post::getStatus, target));
                 if (changed != 1) throw new IllegalStateException("审核结果对应的内容已改变");
+                if (feedCache != null) feedCache.evictKind(tasks.kind(post.getId()));
                 var notice = notifications.getIfAvailable();
                 if (notice != null) notice.moderation(post.getId(), null,
                         target == 1 ? "你的内容已发布" : target == 3 ? "内容已完成安全审核，仍需处理广告发布事项" : "你的内容未通过审核",
@@ -267,6 +270,7 @@ public class PostModerationService {
             int target = approve ? PENDING : REJECTED;
             tasks.decide(id, version, approve ? "QUEUED" : LOCAL_BLOCKED, reason.trim());
             posts.update(null, new LambdaUpdateWrapper<Post>().eq(Post::getId,id).set(Post::getStatus,target));
+            if (feedCache != null && post.getStatus() != target) feedCache.evictKind(tasks.kind(id));
             if (approve) outbox.appendModeration(task);
             ModerationProcessLog.committed(approve ? "LOCAL_RELEASED" : LOCAL_BLOCKED, id, version, task.getTaskId(), null,
                     approve ? "人工解除拦截，等待云审核" : "人工复核未通过");
@@ -281,6 +285,7 @@ public class PostModerationService {
         int target = approve ? (Boolean.TRUE.equals(post.getAdReviewRequired()) ? 3 : 1) : 5;
         tasks.decide(id, version, approve ? "APPROVED" : "REJECTED", reason.trim());
         posts.update(null, new LambdaUpdateWrapper<Post>().eq(Post::getId,id).set(Post::getStatus,target));
+        if (feedCache != null && post.getStatus() != target) feedCache.evictKind(tasks.kind(id));
         ModerationProcessLog.committed("MANUAL_DECISION", id, version, task.getTaskId(), null, "人工处理 postStatus=" + target);
         audit.audit(ids.nextId(), UserContext.getCurrentUserId(), "post", id, post.getStatus(), target,
                 "v" + version + " 人工审核：" + reason.substring(0, Math.min(450, reason.length())));

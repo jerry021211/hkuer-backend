@@ -14,7 +14,9 @@ spring:
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
     hikari:
-      maximum-pool-size: 10
+      maximum-pool-size: 25
+      minimum-idle: 10
+      connection-timeout: 3000
   data:
     redis:
       database: 2

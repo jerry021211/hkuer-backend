@@ -8,11 +8,28 @@ public interface MeshContentMapper {
     @Select("SELECT payload_hash hash,result_json result FROM publish_batch WHERE user_id=#{user} AND request_key=#{key} FOR UPDATE") Map<String,Object> lockBatch(@Param("user")String user,@Param("key")String key);
     @Update("UPDATE publish_batch SET result_json=#{result} WHERE user_id=#{user} AND request_key=#{key}") void finishBatch(@Param("user")String user,@Param("key")String key,@Param("result")String result);
 
-    String FILTER="""
-        FROM post p JOIN post_meta m ON m.post_id=p.id LEFT JOIN post_content c ON c.post_id=p.id
-        LEFT JOIN user u ON u.id=p.author_id WHERE p.status=1
+    String BASE = " FROM post p JOIN post_meta m ON m.post_id=p.id ";
+    String CONTENT = " LEFT JOIN post_content c ON c.post_id=p.id ";
+    String AUTHOR = " LEFT JOIN user u ON u.id=p.author_id ";
+    String MARKET = " LEFT JOIN market_item mi ON mi.post_id=p.id ";
+    String FILTER = """
+        WHERE p.status=1
+        <if test="boardId != null">AND p.board_id=#{boardId}</if>
         <if test="kind != null and kind != ''">AND m.kind=#{kind}</if>
-        <if test="keyword != null and keyword != ''">AND (p.title LIKE CONCAT('%',#{keyword},'%') OR c.content_md LIKE CONCAT('%',#{keyword},'%') OR m.company LIKE CONCAT('%',#{keyword},'%') OR m.role LIKE CONCAT('%',#{keyword},'%') OR m.region LIKE CONCAT('%',#{keyword},'%') OR EXISTS(SELECT 1 FROM market_item mi WHERE mi.post_id=p.id AND (mi.brand LIKE CONCAT('%',#{keyword},'%') OR mi.trade_location LIKE CONCAT('%',#{keyword},'%'))))</if>
+        <if test="keyword != null and keyword != ''">
+          AND (p.title LIKE CONCAT('%',#{keyword},'%') OR c.content_md LIKE CONCAT('%',#{keyword},'%')
+            OR m.company LIKE CONCAT('%',#{keyword},'%') OR m.role LIKE CONCAT('%',#{keyword},'%')
+            OR m.region LIKE CONCAT('%',#{keyword},'%')
+            <choose>
+              <when test="kind == 'market'">
+                OR mi.brand LIKE CONCAT('%',#{keyword},'%') OR mi.trade_location LIKE CONCAT('%',#{keyword},'%')
+              </when>
+              <when test="kind == null or kind == ''">
+                OR p.id IN (SELECT post_id FROM market_item WHERE brand LIKE CONCAT('%',#{keyword},'%')
+                            OR trade_location LIKE CONCAT('%',#{keyword},'%'))
+              </when>
+            </choose>)
+        </if>
         <if test="tag != null and tag != ''">AND JSON_CONTAINS(m.tags,JSON_QUOTE(#{tag}))</if>
         <if test="category != null and category != ''">AND m.category=#{category}</if>
         <if test="region != null and region != ''">
@@ -30,38 +47,75 @@ public interface MeshContentMapper {
     String COLUMNS="""
         SELECT CAST(p.id AS CHAR) id,p.title,p.content_version contentVersion,c.content_md content,p.status,p.created_at createdAt,p.author_id authorId,
         u.nickname authorName,u.avatar authorAvatar,p.like_num likeCount,p.fav_num favoriteCount,p.view_count viewCount,
-        m.kind,m.category,m.anonymous,m.images,m.tags,m.region,m.rating,m.company,m.role,CAST(m.course_id AS CHAR) courseId,
-        (SELECT price FROM market_item i WHERE i.post_id=p.id) price,
-        COALESCE((SELECT negotiable FROM market_item i WHERE i.post_id=p.id),(SELECT negotiable FROM rental_post i WHERE i.post_id=p.id),false) negotiable,
-        (SELECT condition_label FROM market_item i WHERE i.post_id=p.id) conditionLabel,
-        (SELECT approximate FROM rental_post i WHERE i.post_id=p.id) approximate,
-        (SELECT gender FROM rental_post i WHERE i.post_id=p.id) gender,
-        (SELECT trade_location FROM market_item i WHERE i.post_id=p.id) tradeLocation,
-        (SELECT brand FROM market_item i WHERE i.post_id=p.id) brand,
-        (SELECT sale_status FROM market_item i WHERE i.post_id=p.id) saleStatus,
-        (SELECT rental_type FROM rental_post i WHERE i.post_id=p.id) rentalType,
-        (SELECT rent FROM rental_post i WHERE i.post_id=p.id) rent,
-        (SELECT budget_min FROM rental_post i WHERE i.post_id=p.id) budgetMin,
-        (SELECT budget_max FROM rental_post i WHERE i.post_id=p.id) budgetMax,
-        (SELECT move_in FROM rental_post i WHERE i.post_id=p.id) moveIn,
-        (SELECT lease_term FROM rental_post i WHERE i.post_id=p.id) leaseTerm,
-        (SELECT room_types FROM rental_post i WHERE i.post_id=p.id) roomTypes,
-        (SELECT habits FROM rental_post i WHERE i.post_id=p.id) habits,
-        (SELECT listing_status FROM rental_post i WHERE i.post_id=p.id) listingStatus,
-        (SELECT COUNT(*) FROM answer a WHERE a.question_id=p.id AND a.status=1) answerCount,
-        (SELECT COUNT(*) FROM comment_article ca WHERE ca.post_id=p.id AND ca.status=1) commentCount,
-        (SELECT COUNT(*) FROM question_interaction qi WHERE qi.question_id=p.id AND qi.kind='same') sameCount,
-        EXISTS(SELECT 1 FROM question_interaction qi WHERE qi.question_id=p.id AND qi.user_id=#{viewer} AND qi.kind='same') same,
-        EXISTS(SELECT 1 FROM question_interaction qi WHERE qi.question_id=p.id AND qi.user_id=#{viewer} AND qi.kind='watch') watching,
-        EXISTS(SELECT 1 FROM question_interaction qi WHERE qi.question_id=p.id AND qi.user_id=#{viewer} AND qi.kind='dislike') disliked
+        m.kind,m.category,m.anonymous,m.images,m.tags,m.region,m.rating,m.company,m.role,CAST(m.course_id AS CHAR) courseId
         """;
-    @Select("<script>"+COLUMNS+FILTER+" ORDER BY <choose><when test=\"sort == 'low'\">price IS NULL,price ASC,</when><when test=\"sort == 'high'\">price DESC,</when></choose>p.is_top DESC,p.created_at DESC,p.id DESC LIMIT #{size} OFFSET #{offset}</script>")
+    String MARKET_COLUMNS = """
+        mi.price, COALESCE(mi.negotiable,false) negotiable, mi.condition_label conditionLabel,
+        mi.trade_location tradeLocation, mi.brand, mi.sale_status saleStatus
+        """;
+    String RENTAL_COLUMNS = """
+        COALESCE(rp.negotiable,false) negotiable, rp.approximate, rp.gender, rp.rental_type rentalType,
+        rp.rent, rp.budget_min budgetMin, rp.budget_max budgetMax, rp.move_in moveIn, rp.lease_term leaseTerm,
+        rp.room_types roomTypes, rp.habits, rp.listing_status listingStatus
+        """;
+    String PRICE_ORDER = """
+        <choose>
+          <when test="sort == 'low'">mi.price IS NULL, mi.price ASC,</when>
+          <when test="sort == 'high'">mi.price DESC,</when>
+        </choose>
+        """;
+    String PAGE_ORDER = " p.is_top DESC,p.created_at DESC,p.id DESC LIMIT #{size} OFFSET #{offset}";
+    String IDS = "<foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach>";
+
+    @Select("<script>"+COLUMNS
+        +"<if test=\"kind == 'market'\">,"+MARKET_COLUMNS+"</if>"
+        +"<if test=\"kind == 'rental'\">,"+RENTAL_COLUMNS+"</if>"
+        +BASE+CONTENT+AUTHOR
+        +"<if test=\"kind == 'market'\">"+MARKET+"</if>"
+        +"<if test=\"kind == 'rental'\"> LEFT JOIN rental_post rp ON rp.post_id=p.id </if>"
+        +FILTER+" ORDER BY <if test=\"kind == 'market'\">"+PRICE_ORDER+"</if>"+PAGE_ORDER+"</script>")
     List<Map<String,Object>> feed(@Param("kind") String kind,@Param("keyword") String keyword,@Param("tag") String tag,
-        @Param("category") String category,@Param("author") String author,@Param("region") String region,@Param("courseId") Long courseId,@Param("viewer") String viewer,@Param("sort") String sort,@Param("size") int size,@Param("offset") int offset);
-    @Select("<script>SELECT COUNT(*) "+FILTER+"</script>")
-    long count(@Param("kind") String kind,@Param("keyword") String keyword,@Param("tag") String tag,@Param("category") String category,@Param("author") String author,@Param("region") String region,@Param("courseId") Long courseId);
-    @Select(COLUMNS+" FROM post p JOIN post_meta m ON m.post_id=p.id LEFT JOIN post_content c ON c.post_id=p.id LEFT JOIN user u ON u.id=p.author_id WHERE p.id=#{id} AND (p.status=1 OR p.author_id=#{viewer} OR #{admin}=true)")
+        @Param("category") String category,@Param("author") String author,@Param("region") String region,
+        @Param("courseId") Long courseId,@Param("boardId") Long boardId,@Param("sort") String sort,
+        @Param("size") int size,@Param("offset") int offset);
+
+    @Select("<script>SELECT COUNT(*) "+BASE
+        +"<if test=\"keyword != null and keyword != ''\">"+CONTENT
+        +"<if test=\"kind == 'market'\">"+MARKET+"</if></if>"+FILTER+"</script>")
+    long count(@Param("kind") String kind,@Param("keyword") String keyword,@Param("tag") String tag,
+        @Param("category") String category,@Param("author") String author,@Param("region") String region,
+        @Param("courseId") Long courseId,@Param("boardId") Long boardId);
+
+    @Select(COLUMNS+BASE+CONTENT+AUTHOR+" WHERE p.id=#{id} AND (p.status=1 OR p.author_id=#{viewer} OR #{admin}=true)")
     Map<String,Object> detail(@Param("id") long id,@Param("viewer") String viewer,@Param("admin") boolean admin);
+
+    @Select("<script>SELECT p.id "+BASE+CONTENT+MARKET+FILTER+" ORDER BY "+PRICE_ORDER+PAGE_ORDER+"</script>")
+    List<Long> priceOrderedIds(@Param("kind") String kind,@Param("keyword") String keyword,@Param("tag") String tag,
+        @Param("category") String category,@Param("author") String author,@Param("region") String region,
+        @Param("courseId") Long courseId,@Param("boardId") Long boardId,@Param("sort") String sort,
+        @Param("size") int size,@Param("offset") int offset);
+
+    @Select("<script>"+COLUMNS+BASE+CONTENT+AUTHOR+" WHERE p.status=1 AND p.id IN "+IDS
+        +" ORDER BY FIELD(p.id,<foreach collection='ids' item='id' separator=','>#{id}</foreach>)</script>")
+    List<Map<String,Object>> postsByIds(@Param("ids") List<Long> ids);
+
+    @Select("<script>SELECT mi.post_id postId,"+MARKET_COLUMNS+" FROM market_item mi WHERE mi.post_id IN "+IDS+"</script>")
+    List<Map<String,Object>> marketItemsByPostIds(@Param("ids") List<Long> ids);
+
+    @Select("<script>SELECT rp.post_id postId,"+RENTAL_COLUMNS+" FROM rental_post rp WHERE rp.post_id IN "+IDS+"</script>")
+    List<Map<String,Object>> rentalPostsByPostIds(@Param("ids") List<Long> ids);
+
+    @Select("<script>SELECT post_id postId, COUNT(*) cnt FROM comment_article WHERE status=1 AND post_id IN "+IDS+" GROUP BY post_id</script>")
+    List<Map<String,Object>> commentCounts(@Param("ids") List<Long> ids);
+
+    @Select("<script>SELECT question_id postId, COUNT(*) cnt FROM answer WHERE status=1 AND question_id IN "+IDS+" GROUP BY question_id</script>")
+    List<Map<String,Object>> answerCounts(@Param("ids") List<Long> ids);
+
+    @Select("<script>SELECT question_id postId, COUNT(*) cnt FROM question_interaction WHERE kind='same' AND question_id IN "+IDS+" GROUP BY question_id</script>")
+    List<Map<String,Object>> sameCounts(@Param("ids") List<Long> ids);
+
+    @Select("<script>SELECT question_id postId, kind FROM question_interaction WHERE user_id=#{viewer} AND question_id IN "+IDS+"</script>")
+    List<Map<String,Object>> viewerQuestionInteractions(@Param("ids") List<Long> ids,@Param("viewer") String viewer);
     @Insert("INSERT INTO post_meta(post_id,kind,category,anonymous,images,tags,region,rating,company,role,course_id) VALUES(#{id},#{r.kind},#{r.category},#{r.anonymous},#{images},#{tags},#{r.region},#{r.rating},#{r.company},#{r.role},#{r.courseId})")
     void insertMeta(@Param("id") long id,@Param("r") com.hkuer.hkuer.entity.DTO.MeshContentRequest request,@Param("images") String images,@Param("tags") String tags);
     @Update("UPDATE post_meta SET category=#{r.category},anonymous=#{r.anonymous},images=#{images},tags=#{tags},region=#{r.region},rating=#{r.rating},company=#{r.company},role=#{r.role},course_id=#{r.courseId} WHERE post_id=#{id}")
