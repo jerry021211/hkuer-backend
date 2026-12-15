@@ -1,6 +1,7 @@
 package com.hkuer.hkuer.utils;
 
 import com.hkuer.hkuer.service.userface.AuthSessionService;
+import com.hkuer.hkuer.service.userface.AuthSessionService.AccessStatus;
 import com.hkuer.hkuer.service.userface.AuthSessionService.Session;
 import io.jsonwebtoken.JwtBuilder;
 import io.jsonwebtoken.Jwts;
@@ -38,7 +39,8 @@ class JwtUtilTest {
         ValueOperations<String, String> values = mock(ValueOperations.class);
         when(redis.opsForValue()).thenReturn(values);
         when(values.get("auth:password-changed:user")).thenReturn("7");
-        when(sessions.isActive(sid, "user")).thenReturn(true);
+        when(sessions.verifyAccess(sid, "user", "7")).thenReturn(AccessStatus.OK);
+        when(sessions.verifyAccess(sid, "user", "6")).thenReturn(AccessStatus.INVALID);
     }
 
     @Test
@@ -73,16 +75,42 @@ class JwtUtilTest {
         assertNull(jwt.verifyAccessToken(sign(builder().expiration(new Date(1000)), secret)));
         assertNull(jwt.verifyAccessToken(sign(builder(), UUID.randomUUID().toString())));
         assertNull(jwt.verifyAccessToken(sign(builder().claim("password_version", "6"), secret)));
-        when(redis.opsForValue().get("auth:password-changed:user")).thenReturn(null);
         assertNull(jwt.verifyAccessToken(sign(builder().claim("password_version", null), secret)));
+        assertNull(jwt.verifyAccessToken(sign(builder().claim("password_version", 7), secret)));
         assertNull(jwt.verifyAccessToken("opaque-credential"));
     }
 
     @Test
     void requiresSessionOwnedByTheSubject() {
         var token = sign(builder(), secret);
-        when(sessions.isActive(sid, "user")).thenReturn(false);
+        when(sessions.verifyAccess(sid, "user", "7")).thenReturn(AccessStatus.INVALID);
         assertNull(jwt.verifyAccessToken(token));
+    }
+
+    @Test
+    void oneAtomicCheckAndNoSeparatePasswordOrSessionLookup() {
+        var verification = jwt.verifyAccessSession(sign(builder(), secret));
+        assertEquals(AccessStatus.OK, verification.status());
+        assertEquals("user", verification.claims().getSubject());
+        verify(sessions).verifyAccess(sid, "user", "7");
+        verifyNoMoreInteractions(sessions);
+        verifyNoInteractions(redis);
+    }
+
+    @Test
+    void bannedClaimsAreNeverExposed() {
+        when(sessions.verifyAccess(sid, "user", "7")).thenReturn(AccessStatus.BANNED);
+        String token = sign(builder(), secret);
+        assertEquals(new JwtUtil.AccessVerification(AccessStatus.BANNED, null), jwt.verifyAccessSession(token));
+        assertNull(jwt.verifyAccessToken(token));
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {" ", "invalid"})
+    void malformedTokensDoNotReachRedis(String token) {
+        assertEquals(new JwtUtil.AccessVerification(AccessStatus.INVALID, null), jwt.verifyAccessSession(token));
+        verifyNoInteractions(redis, sessions);
     }
 
     @ParameterizedTest

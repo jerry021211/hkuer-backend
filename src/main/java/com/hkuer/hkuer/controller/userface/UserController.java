@@ -1,6 +1,7 @@
 package com.hkuer.hkuer.controller.userface;
 
 import com.hkuer.hkuer.common.Result;
+import com.hkuer.hkuer.ratelimit.RateLimit;
 import com.hkuer.hkuer.config.CsrfProtectionFilter;
 import com.hkuer.hkuer.entity.DTO.LoginRequest;
 import com.hkuer.hkuer.entity.DTO.LoginResponse;
@@ -43,6 +44,9 @@ public class UserController {
      * 发送邮箱验证码
      */
     @PostMapping("/sendverificationcode")
+    @RateLimit(key = "code:reg:ip", capacity = 5, refillTokens = 5)
+    @RateLimit(key = "code:reg:email", capacity = 3, refillTokens = 3, refillPeriodSeconds = 600,
+            dimension = RateLimit.Dimension.PARAM, param = "#request?.email")
     public Result sendVerificationCode(@RequestBody SendVerificationCodeRequest request) {
         if (request.getEmail() == null || request.getEmail().trim().isEmpty()) {
             return Result.error("400", "邮箱不能为空");
@@ -56,6 +60,9 @@ public class UserController {
     }
 
     @PostMapping("/login")
+    @RateLimit(key = "login:ip", capacity = 30, refillTokens = 30)
+    @RateLimit(key = "login:acct", capacity = 10, refillTokens = 10,
+            dimension = RateLimit.Dimension.PARAM, param = "#request?.username")
     public Result login(@RequestBody LoginRequest request, HttpServletResponse response) {
         Result result = userService.login(request);
 

@@ -40,6 +40,7 @@ public class BanInterceptor implements HandlerInterceptor {
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler)
             throws IOException {
+        if (Boolean.TRUE.equals(request.getAttribute(JwtAuthenticationFilter.BAN_CHECKED_ATTRIBUTE))) return true;
 
         // 1. 从 UserContext 获取当前用户ID
         // UserContext 由 JwtAuthenticationFilter 在 Filter 层设置

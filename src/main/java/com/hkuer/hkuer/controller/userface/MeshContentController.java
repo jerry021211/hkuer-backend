@@ -1,5 +1,6 @@
 package com.hkuer.hkuer.controller.userface;
 import com.hkuer.hkuer.common.Result;
+import com.hkuer.hkuer.ratelimit.RateLimit;
 import com.hkuer.hkuer.entity.DTO.MeshContentRequest;
 import com.hkuer.hkuer.service.userface.MeshContentService;
 import lombok.RequiredArgsConstructor;
@@ -19,10 +20,13 @@ public class MeshContentController {
     @GetMapping("/public/home") public Result home(){return Result.success(service.home());}
     @GetMapping("/public/pages/{page}/feedback") public Result feedback(@PathVariable String page){return Result.success(service.pageFeedback(page));}
     @PostMapping("/pages/{page}/feedback") public Result feedback(@PathVariable String page,@RequestBody InteractionRequest r){service.pageFeedback(page,r.enabled());return Result.success(service.pageFeedback(page));}
+    @RateLimit(key = "content:search", capacity = 30, refillTokens = 30, dimension = RateLimit.Dimension.USER,
+            condition = "#keyword != null && !#keyword.isBlank()")
     @GetMapping("/public/content") public Result feed(@RequestParam(defaultValue="") String kind,@RequestParam(defaultValue="") String keyword,
         @RequestParam(defaultValue="") String tag,@RequestParam(defaultValue="") String category,@RequestParam(defaultValue="") String author,@RequestParam(defaultValue="") String region,@RequestParam(required=false) Long courseId,
         @RequestParam(defaultValue="latest") String sort,@RequestParam(defaultValue="1") int current,@RequestParam(defaultValue="20") int size){return Result.success(service.feed(kind,keyword,tag,category,author,region,courseId,sort,current,size));}
     @GetMapping("/public/content/{id}") public Result detail(@PathVariable long id){return Result.success(service.detail(id));}
+    @RateLimit(key = "content:create", capacity = 10, refillTokens = 10, dimension = RateLimit.Dimension.USER)
     @PostMapping("/content") public Result create(@RequestBody MeshContentRequest request){return service.create(request);}
     @GetMapping("/content/{id}/edit") public Result editable(@PathVariable long id){return Result.success(service.editable(id));}
     @PostMapping("/content/{id}/edit") public Result update(@PathVariable long id,@RequestBody MeshContentRequest request){return service.update(id,request);}
@@ -34,6 +38,7 @@ public class MeshContentController {
     public record AnswerRequest(String content,boolean anonymous){}
     @PostMapping("/answers/{id}/edit") public Result updateAnswer(@PathVariable long id,@RequestBody AnswerRequest r){service.updateAnswer(id,r.content(),r.anonymous());return Result.success();}
     public record InteractionRequest(String kind,boolean enabled){}
+    @RateLimit(key = "content:answer", capacity = 10, refillTokens = 10, dimension = RateLimit.Dimension.USER)
     @PostMapping("/questions/{id}/answers") public Result answer(@PathVariable long id,@RequestBody AnswerRequest r){return Result.success(service.answer(id,r.content(),r.anonymous()));}
     @PostMapping("/questions/{id}/interaction") public Result interact(@PathVariable long id,@RequestBody InteractionRequest r){service.interact(id,r.kind(),r.enabled());return Result.success();}
     @PostMapping("/answers/{id}/interaction") public Result answerAction(@PathVariable long id,@RequestBody InteractionRequest r){service.answerAction(id,r.kind(),r.enabled());return Result.success();}

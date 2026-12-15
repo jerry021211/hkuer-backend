@@ -1,12 +1,23 @@
 package com.hkuer.hkuer.exception;
 
 import com.hkuer.hkuer.common.Result;
+import com.hkuer.hkuer.ratelimit.RateLimitException;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ControllerAdvice;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.ResponseBody;
 
 @ControllerAdvice("com.hkuer.hkuer.controller")
 public class GlobalExceptionHandler {
+    @ExceptionHandler(RateLimitException.class)
+    public ResponseEntity<Result> rateLimited(RateLimitException e) {
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .header(HttpHeaders.RETRY_AFTER, Long.toString(e.getRetryAfterSeconds()))
+                .body(Result.error("429", e.getMessage()));
+    }
+
     @ExceptionHandler(value = Exception.class)
     @ResponseBody
     public Result error(Exception e) {

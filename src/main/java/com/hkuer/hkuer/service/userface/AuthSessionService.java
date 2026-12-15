@@ -27,14 +27,23 @@ public class AuthSessionService {
     private static final SecureRandom RANDOM = new SecureRandom();
 
     public record Session(String sid, String userId, String passwordVersion, long expiresAt) {}
+    public enum AccessStatus { OK, INVALID, BANNED }
+
+    private static final DefaultRedisScript<Long> VERIFY_ACCESS = new DefaultRedisScript<>("""
+            if (redis.call('GET', KEYS[1]) or '0') ~= ARGV[2] then return 1 end
+            if redis.call('HGET', KEYS[2], 'userId') ~= ARGV[1] then return 1 end
+            if redis.call('EXISTS', KEYS[3]) == 1 then return 2 end
+            return 0
+            """, Long.class);
 
     // Read the current digest inside the script so logout cannot miss a simultaneous rotation.
+    // Pass the serialized empty key ("") as prefix so custom key serializers (e.g. mesh.redis-prefix) apply uniformly.
     private static final String REVOKE_FUNCTION = """
-            local function revoke(sid)
-                local key = 'auth:session:' .. sid
+            local function revoke(prefix, sid)
+                local key = prefix .. 'auth:session:' .. sid
                 local user, hash = unpack(redis.call('HMGET', key, 'userId', 'refreshHash'))
-                if hash then redis.call('DEL', 'auth:refresh:' .. hash) end
-                if user then redis.call('SREM', 'auth:user-sessions:' .. user, sid) end
+                if hash then redis.call('DEL', prefix .. 'auth:refresh:' .. hash) end
+                if user then redis.call('SREM', prefix .. 'auth:user-sessions:' .. user, sid) end
                 redis.call('DEL', key)
                 return user
             end
@@ -64,7 +73,7 @@ public class AuthSessionService {
             end
             local ttl = remainingMs(expiresAt)
             if ttl <= 0 then
-                revoke(sid)
+                revoke(KEYS[6], sid)
                 return 0
             end
             redis.call('HSET', KEYS[1], 'userId', user, 'refreshHash', hash, 'passwordVersion', version, 'expiresAt', expiresAt)
@@ -81,9 +90,9 @@ public class AuthSessionService {
             local sid = redis.call('GET', KEYS[1])
             if sid then
                 redis.call('DEL', KEYS[1])
-                local ttl = remainingMs(redis.call('HGET', 'auth:session:' .. sid, 'expiresAt'))
+                local ttl = remainingMs(redis.call('HGET', KEYS[3] .. 'auth:session:' .. sid, 'expiresAt'))
                 if ttl <= 0 then
-                    revoke(sid)
+                    revoke(KEYS[3], sid)
                     return nil
                 end
                 redis.call('SET', KEYS[2], sid, 'PX', ttl)
@@ -92,9 +101,9 @@ public class AuthSessionService {
             """, String.class);
 
     private static final DefaultRedisScript<String> REVOKE =
-            new DefaultRedisScript<>(REVOKE_FUNCTION + "return revoke(ARGV[1])", String.class);
+            new DefaultRedisScript<>(REVOKE_FUNCTION + "return revoke(KEYS[1], ARGV[1])", String.class);
     private static final DefaultRedisScript<Long> REVOKE_ALL = new DefaultRedisScript<>(REVOKE_FUNCTION + """
-            for _, sid in ipairs(redis.call('SMEMBERS', KEYS[1])) do revoke(sid) end
+            for _, sid in ipairs(redis.call('SMEMBERS', KEYS[1])) do revoke(KEYS[2], sid) end
             return redis.call('DEL', KEYS[1])
             """, Long.class);
 
@@ -124,7 +133,7 @@ public class AuthSessionService {
         String hash = digest(token);
         String user = session.userId();
         Long saved = redis.execute(SAVE, List.of(SESSION + session.sid(), ACTIVE + hash, USER_SESSIONS + user,
-                        "auth:password-changed:" + user, "user:banned:" + user),
+                        "auth:password-changed:" + user, "user:banned:" + user, ""),
                 session.sid(), user, session.passwordVersion(), hash, Long.toString(session.expiresAt()),
                 previousToken == null ? "" : digest(previousToken));
         return Long.valueOf(1).equals(saved) ? token : null;
@@ -134,7 +143,7 @@ public class AuthSessionService {
     public Session consumeRefreshToken(String token) {
         if (!StringUtils.hasText(token)) return null;
         String hash = digest(token);
-        String sid = redis.execute(CONSUME, List.of(ACTIVE + hash, USED + hash));
+        String sid = redis.execute(CONSUME, List.of(ACTIVE + hash, USED + hash, ""));
         if (sid == null) {
             String usedSid = redis.opsForValue().get(USED + hash);
             if (usedSid != null) {
@@ -154,6 +163,15 @@ public class AuthSessionService {
         return new Session(sid, fields.get(0), fields.get(2), expiresAt);
     }
 
+    public AccessStatus verifyAccess(String sid, String userId, String passwordVersion) {
+        if (!StringUtils.hasText(sid) || !StringUtils.hasText(userId) || !StringUtils.hasText(passwordVersion))
+            return AccessStatus.INVALID;
+        Long result = redis.execute(VERIFY_ACCESS, List.of("auth:password-changed:" + userId,
+                SESSION + sid, "user:banned:" + userId), userId, passwordVersion);
+        if (Long.valueOf(0).equals(result)) return AccessStatus.OK;
+        return Long.valueOf(2).equals(result) ? AccessStatus.BANNED : AccessStatus.INVALID;
+    }
+
     public boolean isActive(String sid, String userId) {
         return userId.equals(redis.opsForHash().get(SESSION + sid, "userId"));
     }
@@ -168,11 +186,11 @@ public class AuthSessionService {
 
     /** Returns the revoked owner for presence cleanup. */
     public String revokeSession(String sid) {
-        return redis.execute(REVOKE, List.of(), sid);
+        return redis.execute(REVOKE, List.of(""), sid);
     }
 
     public void revokeAllUserSessions(String userId) {
-        redis.execute(REVOKE_ALL, List.of(USER_SESSIONS + userId));
+        redis.execute(REVOKE_ALL, List.of(USER_SESSIONS + userId, ""));
     }
 
     private static String digest(String token) {

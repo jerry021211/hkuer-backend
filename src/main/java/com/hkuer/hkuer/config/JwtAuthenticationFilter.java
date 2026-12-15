@@ -2,6 +2,7 @@ package com.hkuer.hkuer.config;
 
 import com.hkuer.hkuer.entity.PO.User;
 import com.hkuer.hkuer.mapper.userface.UserMapper;
+import com.hkuer.hkuer.service.userface.AuthSessionService.AccessStatus;
 import com.hkuer.hkuer.service.userface.OnlineService;
 import com.hkuer.hkuer.utils.CookieUtil;
 import com.hkuer.hkuer.utils.JwtUtil;
@@ -14,7 +15,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
-import io.jsonwebtoken.Claims;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
@@ -24,6 +24,7 @@ import java.io.IOException;
 @Slf4j
 @RequiredArgsConstructor
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
+    public static final String BAN_CHECKED_ATTRIBUTE = "hkuer.auth.banChecked";
 
     private final JwtUtil jwtUtil;
     private final CookieUtil cookieUtil;
@@ -73,16 +74,22 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             boolean isWhitelist = isWhitelistPath(requestPath)
                     || ("GET".equals(request.getMethod()) && (requestPath.startsWith("/mesh/public/") || requestPath.startsWith("/media/")));
 
-            Claims claims = jwtUtil.verifyAccessToken(cookieUtil.getAccessToken(request, allowBearerHeader));
-            if (claims == null) {
+            JwtUtil.AccessVerification auth = jwtUtil.verifyAccessSession(cookieUtil.getAccessToken(request, allowBearerHeader));
+            if (auth.status() == AccessStatus.BANNED) {
+                UserContext.clear();
+                writeError(response, 403, "BANNED", "账号已被封禁，请联系管理员");
+                return;
+            }
+            if (auth.status() != AccessStatus.OK) {
                 UserContext.clear();
                 if (!isWhitelist) {
                     writeError(response, 401, "未登录或Token无效");
                     return;
                 }
             } else {
-                String userId = claims.getSubject();
+                String userId = auth.claims().getSubject();
                 UserContext.setCurrentUserId(userId);
+                request.setAttribute(BAN_CHECKED_ATTRIBUTE, Boolean.TRUE);
                 onlineService.heartbeat(userId);
                 if (isAdminPath(requestPath) && !isAdmin(userId)) {
                     writeError(response, 403, "权限不足，仅管理员可访问");
@@ -133,9 +140,13 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     /** Keep the legacy message field alongside the controller envelope's msg field. */
     private void writeError(HttpServletResponse response, int status, String message) throws IOException {
+        writeError(response, status, Integer.toString(status), message);
+    }
+
+    private void writeError(HttpServletResponse response, int status, String code, String message) throws IOException {
         response.setStatus(status);
         response.setContentType("application/json;charset=UTF-8");
-        response.getWriter().write("{\"code\":\"" + status + "\",\"msg\":\"" + message
+        response.getWriter().write("{\"code\":\"" + code + "\",\"msg\":\"" + message
                 + "\",\"message\":\"" + message + "\",\"data\":null}");
     }
 }

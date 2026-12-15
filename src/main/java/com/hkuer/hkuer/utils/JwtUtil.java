@@ -1,6 +1,7 @@
 package com.hkuer.hkuer.utils;
 
 import com.hkuer.hkuer.service.userface.AuthSessionService;
+import com.hkuer.hkuer.service.userface.AuthSessionService.AccessStatus;
 import com.hkuer.hkuer.service.userface.AuthSessionService.Session;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.JwtException;
@@ -84,22 +85,29 @@ public class JwtUtil {
         return generateAccessToken(userId);
     }
 
-    /** The protected and optional-auth paths both obtain identity exclusively through this check. */
-    public Claims verifyAccessToken(String token) {
-        if (!StringUtils.hasText(token)) return null;
+    public record AccessVerification(AccessStatus status, Claims claims) {}
+    private static final AccessVerification INVALID = new AccessVerification(AccessStatus.INVALID, null);
+
+    public AccessVerification verifyAccessSession(String token) {
+        if (!StringUtils.hasText(token)) return INVALID;
         try {
             Claims claims = parser.parseSignedClaims(token).getPayload();
             String userId = claims.getSubject();
             String sid = claims.get("sid", String.class);
+            String version = claims.get("password_version", String.class);
             if (!"access".equals(claims.get("token_type")) || claims.getExpiration() == null
-                    || !StringUtils.hasText(userId) || !StringUtils.hasText(sid)
-                    || !currentPasswordVersion(userId).equals(claims.get("password_version"))
-                    || !sessions.isActive(sid, userId)) {
-                return null;
+                    || !StringUtils.hasText(userId) || !StringUtils.hasText(sid) || !StringUtils.hasText(version)) {
+                return INVALID;
             }
-            return claims;
+            AccessStatus status = sessions.verifyAccess(sid, userId, version);
+            return new AccessVerification(status, status == AccessStatus.OK ? claims : null);
         } catch (JwtException | IllegalArgumentException ex) {
-            return null;
+            return INVALID;
         }
+    }
+
+    public Claims verifyAccessToken(String token) {
+        AccessVerification result = verifyAccessSession(token);
+        return result.status() == AccessStatus.OK ? result.claims() : null;
     }
 }

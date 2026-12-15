@@ -3,6 +3,8 @@ package com.hkuer.hkuer.config;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hkuer.hkuer.entity.PO.User;
 import com.hkuer.hkuer.mapper.userface.UserMapper;
+import com.hkuer.hkuer.service.userface.AuthSessionService.AccessStatus;
+import com.hkuer.hkuer.service.userface.BanService;
 import com.hkuer.hkuer.service.userface.OnlineService;
 import com.hkuer.hkuer.utils.CookieUtil;
 import com.hkuer.hkuer.utils.JwtUtil;
@@ -25,10 +27,12 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class JwtAuthenticationFilterTest {
+    private static final JwtUtil.AccessVerification INVALID = new JwtUtil.AccessVerification(AccessStatus.INVALID, null);
 
     @Mock
     private JwtUtil jwtUtil;
@@ -53,14 +57,18 @@ class JwtAuthenticationFilterTest {
         MockHttpServletResponse response = new MockHttpServletResponse();
 
         verifiedUser("jwt-user");
+        var bans = mock(BanService.class);
         doAnswer(invocation -> {
             assertEquals("jwt-user", UserContext.getCurrentUserId());
+            assertEquals(Boolean.TRUE, request.getAttribute(JwtAuthenticationFilter.BAN_CHECKED_ATTRIBUTE));
+            org.junit.jupiter.api.Assertions.assertTrue(new BanInterceptor(bans).preHandle(request, response, this));
             return null;
         }).when(filterChain).doFilter(request, response);
 
         filter.doFilter(request, response, filterChain);
 
         verify(onlineService).heartbeat("jwt-user");
+        verifyNoInteractions(bans);
         verify(filterChain).doFilter(request, response);
         assertNull(UserContext.getCurrentUserId());
     }
@@ -90,7 +98,7 @@ class JwtAuthenticationFilterTest {
         MockHttpServletResponse response = new MockHttpServletResponse();
         UserContext.setCurrentUserId("stale-user");
 
-        when(jwtUtil.verifyAccessToken("invalid-token")).thenReturn(null);
+        when(jwtUtil.verifyAccessSession("invalid-token")).thenReturn(INVALID);
 
         filter.doFilter(request, response, filterChain);
 
@@ -103,11 +111,38 @@ class JwtAuthenticationFilterTest {
     @Test
     void publicSessionIgnoresRejectedCredentialsAndStaleContext() throws Exception {
         var request = request("/mesh/public/session", "revoked");
+        when(jwtUtil.verifyAccessSession("revoked")).thenReturn(INVALID);
         var response = new MockHttpServletResponse();
         UserContext.setCurrentUserId("stale-user");
         createFilter().doFilter(request, response, (req, res) -> assertNull(UserContext.getCurrentUserId()));
         assertEquals(200, response.getStatus());
-        verify(jwtUtil).verifyAccessToken("revoked");
+        verify(jwtUtil).verifyAccessSession("revoked");
+    }
+
+    @Test
+    void bannedCookieStopsEvenOptionalAuthentication() throws Exception {
+        var request = request("/mesh/public/session", "banned");
+        var response = new MockHttpServletResponse();
+        UserContext.setCurrentUserId("stale");
+        when(jwtUtil.verifyAccessSession("banned")).thenReturn(new JwtUtil.AccessVerification(AccessStatus.BANNED, null));
+        createFilter().doFilter(request, response, filterChain);
+        assertEquals(403, response.getStatus());
+        assertEquals("{\"code\":\"BANNED\",\"msg\":\"账号已被封禁，请联系管理员\",\"message\":\"账号已被封禁，请联系管理员\",\"data\":null}",
+                response.getContentAsString());
+        assertNull(request.getAttribute(JwtAuthenticationFilter.BAN_CHECKED_ATTRIBUTE));
+        assertNull(UserContext.getCurrentUserId());
+        verifyNoInteractions(onlineService, filterChain);
+    }
+
+    @Test
+    void interceptorChecksBanWhenFilterDidNot() throws Exception {
+        var bans = mock(BanService.class);
+        UserContext.setCurrentUserId("blocked");
+        when(bans.isBanned("blocked")).thenReturn(true);
+        var response = new MockHttpServletResponse();
+        org.junit.jupiter.api.Assertions.assertFalse(new BanInterceptor(bans).preHandle(
+                new MockHttpServletRequest(), response, this));
+        assertEquals(403, response.getStatus());
     }
 
     @Test
@@ -120,6 +155,8 @@ class JwtAuthenticationFilterTest {
 
     @Test
     void bearerRequiresOptInAndCookieTakesPrecedence() throws Exception {
+        when(jwtUtil.verifyAccessSession(null)).thenReturn(INVALID);
+        when(jwtUtil.verifyAccessSession("revoked")).thenReturn(INVALID);
         var request = new MockHttpServletRequest("GET", "/post/detail");
         request.addHeader("Authorization", "bearer valid-token");
         var filter = createFilter();
@@ -139,6 +176,7 @@ class JwtAuthenticationFilterTest {
 
     @Test
     void csrfBootstrapIsPublicWithoutCredentials() throws Exception {
+        when(jwtUtil.verifyAccessSession(null)).thenReturn(INVALID);
         var request = new MockHttpServletRequest("GET", "/user/csrf");
         var response = new MockHttpServletResponse();
         createFilter().doFilter(request, response, filterChain);
@@ -164,7 +202,7 @@ class JwtAuthenticationFilterTest {
 
     private void verifiedUser(String userId) {
         Claims claims = mock(Claims.class);
-        when(jwtUtil.verifyAccessToken("valid-token")).thenReturn(claims);
+        when(jwtUtil.verifyAccessSession("valid-token")).thenReturn(new JwtUtil.AccessVerification(AccessStatus.OK, claims));
         when(claims.getSubject()).thenReturn(userId);
     }
 

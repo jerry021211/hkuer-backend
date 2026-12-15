@@ -1,6 +1,9 @@
 package com.hkuer.hkuer.service.userface;
 
 import com.hkuer.hkuer.config.JwtAuthenticationFilter;
+import com.hkuer.hkuer.config.MeshDevConfig;
+import com.hkuer.hkuer.ratelimit.RedisTestSupport;
+import com.hkuer.hkuer.service.userface.AuthSessionService.AccessStatus;
 import com.hkuer.hkuer.entity.DTO.LoginResponse;
 import com.hkuer.hkuer.entity.PO.User;
 import com.hkuer.hkuer.mapper.userface.UserMapper;
@@ -12,19 +15,12 @@ import com.hkuer.hkuer.utils.JwtUtil;
 import com.hkuer.hkuer.utils.RSAUtils;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.*;
-import org.junit.jupiter.api.io.TempDir;
-import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
-import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.util.ReflectionTestUtils;
 
-import java.io.IOException;
-import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.LocalDateTime;
@@ -35,16 +31,11 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 /** Exercises the production Lua scripts on an isolated, disposable local redis-server. */
-class AuthSessionServiceTest {
-    @TempDir static Path directory;
-    private static Process server;
-    private static LettuceConnectionFactory connections;
-    private static StringRedisTemplate redis;
+class AuthSessionServiceTest extends RedisTestSupport {
     private static final long TTL = Duration.ofDays(7).toMillis();
 
     private final String userId = UUID.randomUUID().toString();
@@ -58,44 +49,34 @@ class AuthSessionServiceTest {
     private UserServiceImpl service;
     private BanServiceImpl bans;
 
-    @BeforeAll
-    static void startRedis() throws Exception {
-        int port;
-        try (var socket = new ServerSocket(0)) {
-            port = socket.getLocalPort();
-        }
-        String password = UUID.randomUUID().toString();
-        Path config = directory.resolve("redis.conf");
-        Files.writeString(config, "bind 127.0.0.1\nport " + port + "\nsave \"\"\nappendonly no\nrequirepass " + password);
-        try {
-            // Inherit the working directory to avoid locking the temp directory on Windows.
-            server = new ProcessBuilder("redis-server", config.toString())
-                    .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
-        } catch (IOException ex) {
-            Assumptions.abort("Local redis-server executable unavailable: " + ex.getMessage());
-        }
-        RedisStandaloneConfiguration endpoint = new RedisStandaloneConfiguration("127.0.0.1", port);
-        endpoint.setPassword(password);
-        connections = new LettuceConnectionFactory(endpoint);
-        connections.afterPropertiesSet();
-        redis = new StringRedisTemplate(connections);
-        await().atMost(Duration.ofSeconds(15)).ignoreExceptions().until(() -> {
-            try (var connection = connections.getConnection()) {
-                return "PONG".equals(connection.ping());
-            }
-        });
+    @Test
+    void verifyAccessChecksVersionOwnershipAndBan() {
+        assertAccessStates(redis, sessions, session.sid());
     }
 
-    @AfterAll
-    static void stopRedis() throws Exception {
-        try {
-            if (connections != null) connections.destroy();
-        } finally {
-            if (server != null) {
-                server.descendants().forEach(ProcessHandle::destroyForcibly);
-                server.destroyForcibly().waitFor(5, TimeUnit.SECONDS);
-            }
-        }
+    @Test
+    void verifyAccessUsesPrefixedKeysOnly() {
+        var prefixed = new MeshDevConfig().stringRedisTemplate(connections, "test:auth:");
+        var service = new AuthSessionService(prefixed, TTL);
+        var local = service.newSession(userId, "0");
+        assertNotNull(service.issueRefreshToken(local, null));
+        redis.opsForValue().set("auth:password-changed:" + userId, "unrelated");
+        redis.opsForValue().set("user:banned:" + userId, "1");
+        assertAccessStates(prefixed, service, local.sid());
+    }
+
+    private void assertAccessStates(StringRedisTemplate template, AuthSessionService service, String sid) {
+        assertEquals(AccessStatus.INVALID, service.verifyAccess(null, userId, "0"));
+        assertEquals(AccessStatus.INVALID, service.verifyAccess(sid, " ", "0"));
+        assertEquals(AccessStatus.INVALID, service.verifyAccess(sid, userId, ""));
+        assertEquals(AccessStatus.INVALID, service.verifyAccess(sid, "other", "0"));
+        assertEquals(AccessStatus.OK, service.verifyAccess(sid, userId, "0"));
+        template.opsForValue().set("user:banned:" + userId, "1");
+        assertEquals(AccessStatus.BANNED, service.verifyAccess(sid, userId, "0"));
+        template.opsForValue().set("auth:password-changed:" + userId, "2");
+        assertEquals(AccessStatus.INVALID, service.verifyAccess(sid, userId, "0"));
+        service.revokeSession(sid);
+        assertEquals(AccessStatus.INVALID, service.verifyAccess(sid, userId, "2"));
     }
 
     @BeforeEach
@@ -272,6 +253,38 @@ class AuthSessionServiceTest {
         assertFalse(sessions.isActive(next.sid(), userId));
     }
 
+    @Test
+    void prefixedRedisKeySerializerSupportsRotationReuseAndRevocation() throws Exception {
+        var prefixedRedis = new MeshDevConfig().stringRedisTemplate(connections, "hkuer:mesh:test:");
+
+        AuthSessionService prefixedSessions = new AuthSessionService(prefixedRedis, TTL);
+        var first = prefixedSessions.newSession(userId, "0");
+        String firstRefresh = prefixedSessions.issueRefreshToken(first, null);
+        assertNotNull(firstRefresh);
+        assertTrue(prefixedSessions.isActive(first.sid(), userId));
+
+        // Rotation must read the prefixed session hash inside Lua and retain the spent marker.
+        var consumed = prefixedSessions.consumeRefreshToken(firstRefresh);
+        assertNotNull(consumed);
+        assertEquals(first.sid(), consumed.sid());
+        String secondRefresh = prefixedSessions.issueRefreshToken(consumed, firstRefresh);
+        assertNotNull(secondRefresh);
+        assertEquals(first.sid(), prefixedRedis.opsForValue().get("auth:refresh:used:" + digest(firstRefresh)));
+
+        // Replaying the spent refresh token must revoke the prefixed session and active successor.
+        assertNull(prefixedSessions.consumeRefreshToken(firstRefresh));
+        assertFalse(prefixedSessions.isActive(first.sid(), userId));
+        assertFalse(Boolean.TRUE.equals(prefixedRedis.hasKey("auth:refresh:" + digest(secondRefresh))));
+
+        // Revoking all sessions must clear every prefixed session key for the user.
+        var third = prefixedSessions.newSession(userId, "0");
+        String thirdRefresh = prefixedSessions.issueRefreshToken(third, null);
+        assertNotNull(thirdRefresh);
+        prefixedSessions.revokeAllUserSessions(userId);
+        assertFalse(prefixedSessions.isActive(third.sid(), userId));
+        assertFalse(Boolean.TRUE.equals(prefixedRedis.hasKey("auth:refresh:" + digest(thirdRefresh))));
+        assertFalse(Boolean.TRUE.equals(prefixedRedis.hasKey("auth:user-sessions:" + userId)));
+    }
     private static String digest(String token) throws Exception {
         return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8)));
     }

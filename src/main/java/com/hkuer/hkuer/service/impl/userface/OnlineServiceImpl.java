@@ -1,7 +1,11 @@
 package com.hkuer.hkuer.service.impl.userface;
 
 import com.hkuer.hkuer.service.userface.OnlineService;
-import lombok.RequiredArgsConstructor;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.Ticker;
+import java.time.Duration;
+import org.springframework.beans.factory.annotation.Autowired;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -21,10 +25,21 @@ import org.springframework.stereotype.Service;
  */
 @Service
 @Slf4j
-@RequiredArgsConstructor
 public class OnlineServiceImpl implements OnlineService {
 
     private final StringRedisTemplate stringRedisTemplate;
+    private final Cache<String, Boolean> recentHeartbeats;
+
+    @Autowired
+    public OnlineServiceImpl(StringRedisTemplate redis) {
+        this(redis, Ticker.systemTicker());
+    }
+
+    OnlineServiceImpl(StringRedisTemplate redis, Ticker ticker) {
+        stringRedisTemplate = redis;
+        recentHeartbeats = Caffeine.newBuilder().ticker(ticker)
+                .expireAfterWrite(Duration.ofSeconds(60)).maximumSize(50_000).build();
+    }
     
     // Redis Key
     private static final String ONLINE_USERS_KEY = "online:users";
@@ -38,9 +53,10 @@ public class OnlineServiceImpl implements OnlineService {
         if (userId == null || userId.isEmpty()) {
             return;
         }
-        long now = System.currentTimeMillis();
-        // 更新用户在 ZSet 中的 Score 为当前时间戳
-        stringRedisTemplate.opsForZSet().add(ONLINE_USERS_KEY, userId, now);
+        recentHeartbeats.get(userId, id -> {
+            stringRedisTemplate.opsForZSet().add(ONLINE_USERS_KEY, id, System.currentTimeMillis());
+            return Boolean.TRUE;
+        });
     }
 
     @Override
@@ -58,7 +74,7 @@ public class OnlineServiceImpl implements OnlineService {
         if (userId == null || userId.isEmpty()) {
             return;
         }
-        // 从 ZSet 中移除用户
+        recentHeartbeats.invalidate(userId);
         stringRedisTemplate.opsForZSet().remove(ONLINE_USERS_KEY, userId);
         log.debug("用户 {} 已下线", userId);
     }
