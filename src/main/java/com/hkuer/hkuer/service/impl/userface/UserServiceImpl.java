@@ -232,7 +232,6 @@ public class UserServiceImpl implements UserService {
     }
 
     @Override
-    @Transactional
     public Result login(LoginRequest request) {
         String decryptedPassword;
         try {
@@ -241,23 +240,29 @@ public class UserServiceImpl implements UserService {
             return Result.error("400", "密码必须使用RSA公钥加密");
         }
 
-        // Serialize credential verification with concurrent password and ban updates.
+        // Load account snapshot without holding a DB transaction or row lock during BCrypt verification.
         User user = userMapper.selectOne(new QueryWrapper<User>().isNotNull("password")
-                .and(q -> q.eq("username", request.getUsername()).or().eq("email", request.getUsername()))
-                .last("FOR UPDATE"));
+                .and(q -> q.eq("username", request.getUsername()).or().eq("email", request.getUsername())));
         if (user == null) {
             return Result.error("401", "用户名或密码错误");
         }
 
-        // Verify the decrypted password against the stored BCrypt hash.
+        String versionBefore = jwtUtil.currentPasswordVersion(user.getId());
+
+        // Verify the decrypted password against the stored BCrypt hash outside any DB transaction or lock.
         if (!passwordEncoder.matches(decryptedPassword, user.getPassword())) {
             return Result.error("401", "用户名或密码错误");
         }
 
+        // Re-read committed account state after BCrypt to reject concurrent password resets or bans.
+        User currentUser = userMapper.selectById(user.getId());
+        if (currentUser == null || !Objects.equals(user.getPassword(), currentUser.getPassword())) {
+            return Result.error("401", "用户名或密码错误");
+        }
+
         // Resynchronize the ban cache before opening a session.
-        if (banService.syncBanStatusToRedis(user.getId())) {
-            User bannedUser = userMapper.selectById(user.getId());
-            LocalDateTime banEndTime = bannedUser.getBanEndTime();
+        if (banService.syncBanStatusToRedis(currentUser)) {
+            LocalDateTime banEndTime = currentUser.getBanEndTime();
             String banEndTimeStr = banEndTime != null
                     ? banEndTime.format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))
                     : "未知";
@@ -265,14 +270,24 @@ public class UserServiceImpl implements UserService {
         }
 
         // Restore the mute cache for returning users.
-        muteService.syncMuteStatusToRedis(user.getId());
+        muteService.syncMuteStatusToRedis(currentUser.getId());
 
         // Bind both credentials to the same account version and session.
-        String version = jwtUtil.currentPasswordVersion(user.getId());
-        Session session = authSessionService.newSession(user.getId(), version);
+        String version = jwtUtil.currentPasswordVersion(currentUser.getId());
+        if (!Objects.equals(versionBefore, version)) {
+            return Result.error("401", "用户名或密码错误");
+        }
+        Session session = authSessionService.newSession(currentUser.getId(), version);
         String refreshToken = authSessionService.issueRefreshToken(session, null);
         if (refreshToken == null) return Result.error("401", "请重新登录");
-        return loginResponse(user, session, refreshToken);
+
+        // Close the narrow window where a ban or password reset raced with session issuance.
+        if (banService.isBanned(currentUser.getId())
+                || !Objects.equals(version, jwtUtil.currentPasswordVersion(currentUser.getId()))) {
+            authSessionService.revokeSession(session.sid());
+            return Result.error("401", "请重新登录");
+        }
+        return loginResponse(currentUser, session, refreshToken);
     }
 
     private Result loginResponse(User user, Session session, String refreshToken) {
