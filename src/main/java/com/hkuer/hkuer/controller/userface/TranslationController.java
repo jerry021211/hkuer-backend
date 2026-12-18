@@ -1,6 +1,7 @@
 package com.hkuer.hkuer.controller.userface;
 
 import com.hkuer.hkuer.common.Result;
+import com.hkuer.hkuer.ratelimit.RateLimit;
 import com.hkuer.hkuer.service.userface.AliyunTranslationService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
@@ -18,6 +19,7 @@ public class TranslationController {
      * 文本翻译接口
      * 请求体: { "text": "你好", "targetLang": "en" }
      */
+    @RateLimit(key = "translate:user", capacity = 30, refillTokens = 30, dimension = RateLimit.Dimension.USER)
     @PostMapping("/text")
     public Result translate(@RequestBody Map<String, String> params) {
         String text = params.get("text");

@@ -50,12 +50,7 @@ public class PayUtil {
         String signStr = sb.toString();
 
         // 5. MD5 加密（强制 UTF-8 编码防中文乱码，且强制转小写！）
-        String sign = DigestUtil.md5Hex(signStr.getBytes(StandardCharsets.UTF_8)).toLowerCase();
-
-        log.info("签名原始明文字符串: {}", signStr);
-        log.info("生成的小写MD5签名: {}", sign);
-
-        return sign;
+        return DigestUtil.md5Hex(signStr.getBytes(StandardCharsets.UTF_8)).toLowerCase(java.util.Locale.ROOT);
     }
 
     /**
@@ -71,11 +66,13 @@ public class PayUtil {
 
         String calculatedSign = generateSign(params, key);
 
-        // 比对签名（忽略大小写，兼容性更好）
-        boolean isValid = receivedSign.equalsIgnoreCase(calculatedSign);
+        // 常量时间比对签名（忽略大小写）
+        boolean isValid = java.security.MessageDigest.isEqual(
+                receivedSign.toLowerCase(java.util.Locale.ROOT).getBytes(StandardCharsets.UTF_8),
+                calculatedSign.getBytes(StandardCharsets.UTF_8));
 
         if (!isValid) {
-            log.warn("签名验证失败！接收到的签名: {}, 计算出的签名: {}", receivedSign, calculatedSign);
+            log.warn("支付回调签名验证失败");
         } else {
             log.debug("签名验证成功");
         }

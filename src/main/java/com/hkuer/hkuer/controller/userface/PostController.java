@@ -5,6 +5,7 @@ import com.hkuer.hkuer.annotation.ViewCount;
 import com.hkuer.hkuer.common.Result;
 import com.hkuer.hkuer.entity.DTO.PostAppealSubmitRequest;
 import com.hkuer.hkuer.entity.DTO.PostInsertRequest;
+import com.hkuer.hkuer.ratelimit.RateLimit;
 import com.hkuer.hkuer.service.userface.PostAppealService;
 import com.hkuer.hkuer.service.userface.PostService;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -19,6 +20,7 @@ public class PostController {
     @Autowired
     private PostAppealService postAppealService;
 
+    @RateLimit(key = "content:create", capacity = 10, refillTokens = 10, dimension = RateLimit.Dimension.USER)
     @PostMapping("/insert")
     @CheckMute(message = "您已被禁言，无法发布帖子")
     public Result insert(@RequestBody PostInsertRequest postInsertRequest) {
@@ -38,22 +40,21 @@ public class PostController {
             @RequestParam(required = false) String boardName,
             @RequestParam(required = false) String title,
             @RequestParam(required = false) Long postId) {
-        Result result = postService.getPostPage(current, size, boardName, title, postId);
-        return result;
+        return postService.getPostPage(clampPage(current), clampSize(size, 5), boardName, title, postId);
     }
 
     @GetMapping("/liked-by-user")
     public Result getLikedPostPage(@RequestParam(defaultValue = "1") Integer current,
             @RequestParam(defaultValue = "10") Integer size,
             @RequestParam(required = false) String keyword) {
-        return postService.getLikedPostPage(current, size, keyword);
+        return postService.getLikedPostPage(clampPage(current), clampSize(size, 10), keyword);
     }
 
     @GetMapping("/favorited-by-user")
     public Result getFavoritedPostPage(@RequestParam(defaultValue = "1") Integer current,
             @RequestParam(defaultValue = "10") Integer size,
             @RequestParam(required = false) String keyword) {
-        return postService.getFavoritedPostPage(current, size, keyword);
+        return postService.getFavoritedPostPage(clampPage(current), clampSize(size, 10), keyword);
     }
 
     @GetMapping("/latest")
@@ -65,7 +66,7 @@ public class PostController {
     public Result getMyPosts(@RequestParam(defaultValue = "1") Integer current,
             @RequestParam(defaultValue = "10") Integer size,
             @RequestParam(required = false) String title) {
-        return postService.getMyPosts(current, size, title);
+        return postService.getMyPosts(clampPage(current), clampSize(size, 10), title);
     }
 
     /**
@@ -113,4 +114,11 @@ public class PostController {
         return postAppealService.submitAppeal(request);
     }
 
+    private int clampPage(Integer current) {
+        return Math.max(1, Math.min(10000, current == null ? 1 : current));
+    }
+
+    private int clampSize(Integer size, int fallback) {
+        return Math.max(1, Math.min(50, size == null ? fallback : size));
+    }
 }

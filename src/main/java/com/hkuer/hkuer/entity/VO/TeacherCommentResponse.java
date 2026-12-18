@@ -1,5 +1,7 @@
 package com.hkuer.hkuer.entity.VO;
 
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import lombok.Data;
 
 import java.time.LocalDateTime;
@@ -10,6 +12,7 @@ import java.time.LocalDateTime;
 @Data
 public class TeacherCommentResponse {
 
+    @JsonSerialize(using = ToStringSerializer.class)
     private Long id;
 
     private String userId;

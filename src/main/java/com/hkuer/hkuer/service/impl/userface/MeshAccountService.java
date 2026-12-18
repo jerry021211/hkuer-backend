@@ -27,6 +27,7 @@ public class MeshAccountService {
  @Transactional
  public void reset(String input, String code, String encrypted) {
      String email = email(input);
+     consume("reset", email, code);
      String password;
      try {
          password = RSAUtils.decrypt(encrypted, auth.getKeyPair().getPrivate());
@@ -34,11 +35,11 @@ public class MeshAccountService {
          throw new BusinessException("400", "密码必须使用RSA加密");
      }
      if (password.length() < 6 || password.length() > 72) throw new BusinessException("400", "密码需为 6–72 位");
-     consume("reset", email, code);
      User user = users.selectOne(new QueryWrapper<User>().eq("email", email).isNotNull("password"));
      if (user == null) throw new BusinessException("400", "验证码错误或已过期");
-     user.setPassword(new BCryptPasswordEncoder().encode(password));
-     users.updateById(user);
+     users.update(null, new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<User>()
+             .eq("id", user.getId())
+             .set("password", new BCryptPasswordEncoder().encode(password)));
      // Keep the version for the lifetime of the account, including repeatedly rotated sessions.
      redis.opsForValue().set("auth:password-changed:" + user.getId(), Long.toString(System.currentTimeMillis()));
      authSessionService.revokeAllUserSessions(user.getId());

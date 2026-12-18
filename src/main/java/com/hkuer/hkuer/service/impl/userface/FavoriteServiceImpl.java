@@ -22,6 +22,8 @@ import java.time.LocalDateTime;
 @RequiredArgsConstructor
 public class FavoriteServiceImpl implements FavoriteService {
 
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private MeshFeedCacheService feedCache;
     private final FavoriteMapper favoriteMapper;
     private final PostMapper postMapper;
     private final InteractionCacheService cacheService;
@@ -56,6 +58,7 @@ public class FavoriteServiceImpl implements FavoriteService {
             if (postMapper.incrementFavoriteCount(targetId, 1) != 1) {
                 throw new IllegalStateException("更新收藏数失败");
             }
+            if (feedCache != null) feedCache.evictDetail(targetId);
             count++;
         }
         return Result.success(count);
@@ -86,6 +89,7 @@ public class FavoriteServiceImpl implements FavoriteService {
             if (postMapper.incrementFavoriteCount(targetId, -1) != 1) {
                 throw new IllegalStateException("更新收藏数失败");
             }
+            if (feedCache != null) feedCache.evictDetail(targetId);
             count = Math.max(0L, count - 1);
         }
         return Result.success(count);

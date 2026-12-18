@@ -3,9 +3,10 @@ package com.hkuer.hkuer.service.impl.userface;
 import com.hkuer.hkuer.cache.MultiLevelCacheService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 
-import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
 
@@ -13,6 +14,11 @@ import java.util.function.Supplier;
 @RequiredArgsConstructor
 public class MeshUnreadCacheService {
     private static final String PREFIX = "mesh:unread:";
+    private static final String TTL_SECONDS = "300";
+    private static final DefaultRedisScript<Long> WRITE_SCRIPT = new DefaultRedisScript<>(
+            "redis.call('HSET', KEYS[1], 'chat', ARGV[1], 'notice', ARGV[2], 'system', ARGV[3]); " +
+                    "redis.call('EXPIRE', KEYS[1], tonumber(ARGV[4])); return 1;",
+            Long.class);
     private final StringRedisTemplate redis;
 
     private static Map<String,Long> counts(long chat, long notice, long system) {
@@ -32,9 +38,8 @@ public class MeshUnreadCacheService {
         var loaded = loader.get();
         long chat = loaded.get("chat"), notice = loaded.get("notice"), system = loaded.get("system");
         try {
-            redis.opsForHash().putAll(key,Map.of("chat",Long.toString(chat),"notice",Long.toString(notice),
-                    "system",Long.toString(system)));
-            redis.expire(key,Duration.ofMinutes(5));
+            redis.execute(WRITE_SCRIPT, List.of(key), Long.toString(chat), Long.toString(notice),
+                    Long.toString(system), TTL_SECONDS);
         } catch (RuntimeException ignored) {}
         return counts(chat,notice,system);
     }

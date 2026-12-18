@@ -1,11 +1,14 @@
 package com.hkuer.hkuer.controller.userface;
 
+import com.hkuer.hkuer.annotation.CheckMute;
 import com.hkuer.hkuer.common.Result;
 import com.hkuer.hkuer.entity.PO.Teacher;
 import com.hkuer.hkuer.service.userface.RatingService;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
 
+@Slf4j
 @RestController
 @RequestMapping("/rating")
 public class RatingController {
@@ -17,19 +20,20 @@ public class RatingController {
      * 提交评分
      * 返回 Result，前端通过 result.code 判断是否成功
      */
+    @CheckMute
     @PostMapping("/add")
     public Result addRating(@RequestParam String teacherId,
                             @RequestParam Integer score) {
 
         // 1. 简单的参数校验
-        if (score < 1 || score > 5) {
+        if (score == null || score < 1 || score > 5) {
             return Result.error("400", "分数必须在 1-5 之间");
         }
         try {
             return ratingService.rateTeacher(teacherId, score);
         } catch (Exception e) {
-            e.printStackTrace();
-            return Result.error("500", e.getMessage());
+            log.error("提交教师评分失败", e);
+            return Result.error("500", "提交评分失败，请稍后重试");
         }
     }
 
@@ -53,6 +57,8 @@ public class RatingController {
                                  @RequestParam(defaultValue = "10") Integer size,
                                  @RequestParam(required = false) String keyword,
                                  @RequestParam(defaultValue = "true") Boolean isDesc) {
-        return ratingService.getTeacherList(page, size, keyword, isDesc);
+        int safePage = Math.max(1, page == null ? 1 : page);
+        int safeSize = Math.max(1, Math.min(50, size == null ? 10 : size));
+        return ratingService.getTeacherList(safePage, safeSize, keyword, isDesc);
     }
 }

@@ -51,10 +51,13 @@ public class PayServiceImpl implements PayService {
     private final PayOrderMapper payOrderMapper;
     private final PostMapper postMapper;
     private final UserMapper userMapper;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private MeshFeedCacheService feedCache;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
+    private static final int PAY_HTTP_TIMEOUT_MS = 10_000;
+
     @Override
-    @Transactional
     public Result createOrder(CreateOrderRequest request, String clientIp) {
         try {
             // 1. 身份与参数校验。订单号、金额和商品信息都由服务端生成，不能信任前端。
@@ -145,16 +148,10 @@ public class PayServiceImpl implements PayService {
             payParams.put("sign", sign);
             payParams.put("sign_type", "MD5"); // 签名类型
 
-            // 6. 调用支付平台接口
-            log.info("========== 发起支付请求 ==========");
-            log.info("订单号: {}", orderId);
-            log.info("金额: {}", amount);
-            log.info("支付方式: {}", request.getPayType());
-            log.info("请求参数: {}", payParams);
-            log.info("================================");
+            // 6. 事务外带超时调用支付平台接口，避免占用 HikariCP 数据库连接
+            log.info("发起支付请求: orderId={}, amount={}, payType={}", orderId, amount, request.getPayType());
 
-            String responseBody = HttpUtil.post(payConfig.getApiUrl(), payParams);
-            log.info("支付平台响应: {}", responseBody);
+            String responseBody = HttpUtil.post(payConfig.getApiUrl(), payParams, PAY_HTTP_TIMEOUT_MS);
 
             // 7. 解析响应
             JsonNode responseJson = objectMapper.readTree(responseBody);
@@ -163,19 +160,23 @@ public class PayServiceImpl implements PayService {
             int code = responseJson.has("code") ? responseJson.get("code").asInt() : -1;
             if (code != 1) {
                 String msg = responseJson.has("msg") ? responseJson.get("msg").asText() : "支付平台返回错误";
-                log.error("支付平台返回错误，code: {}, msg: {}", code, msg);
-                order.setStatus(2);
-                order.setUpdateTime(LocalDateTime.now().withNano(0));
-                payOrderMapper.updateById(order);
+                log.error("支付平台返回错误，orderId={}, code={}, msg={}", orderId, code, msg);
+                payOrderMapper.update(null, new LambdaUpdateWrapper<PayOrder>()
+                        .eq(PayOrder::getOrderId, orderId)
+                        .eq(PayOrder::getStatus, 0)
+                        .set(PayOrder::getStatus, 2)
+                        .set(PayOrder::getUpdateTime, LocalDateTime.now().withNano(0)));
                 return Result.error("500", "创建支付订单失败: " + msg);
             }
 
             if (responseJson.has("money")) {
                 BigDecimal platformAmount = new BigDecimal(responseJson.get("money").asText());
                 if (platformAmount.compareTo(amount) != 0) {
-                    order.setStatus(2);
-                    order.setUpdateTime(LocalDateTime.now().withNano(0));
-                    payOrderMapper.updateById(order);
+                    payOrderMapper.update(null, new LambdaUpdateWrapper<PayOrder>()
+                            .eq(PayOrder::getOrderId, orderId)
+                            .eq(PayOrder::getStatus, 0)
+                            .set(PayOrder::getStatus, 2)
+                            .set(PayOrder::getUpdateTime, LocalDateTime.now().withNano(0)));
                     log.error("支付平台下单金额不一致，订单号: {}, 应付: {}, 平台返回: {}",
                             orderId, amount, platformAmount);
                     return Result.error("500", "支付平台返回金额异常");
@@ -183,9 +184,11 @@ public class PayServiceImpl implements PayService {
             }
 
             if (responseJson.has("trade_no")) {
-                order.setTradeNo(responseJson.get("trade_no").asText());
-                order.setUpdateTime(LocalDateTime.now().withNano(0));
-                payOrderMapper.updateById(order);
+                payOrderMapper.update(null, new LambdaUpdateWrapper<PayOrder>()
+                        .eq(PayOrder::getOrderId, orderId)
+                        .eq(PayOrder::getStatus, 0)
+                        .set(PayOrder::getTradeNo, responseJson.get("trade_no").asText())
+                        .set(PayOrder::getUpdateTime, LocalDateTime.now().withNano(0)));
             }
 
             // 8. 返回支付信息给前端
@@ -218,9 +221,8 @@ public class PayServiceImpl implements PayService {
             return Result.success(result);
 
         } catch (Exception e) {
-            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             log.error("创建支付订单异常", e);
-            return Result.error("500", "创建支付订单失败: " + e.getMessage());
+            return Result.error("500", "创建支付订单失败，请稍后重试");
         }
     }
 
@@ -360,6 +362,7 @@ public class PayServiceImpl implements PayService {
                     .set(Post::getStatus, 1)) != 1) {
                 throw new IllegalStateException("发布付费帖子失败");
             }
+            if (feedCache != null) feedCache.evictPost(post.getId(), null);
             return;
         }
 
@@ -377,6 +380,7 @@ public class PayServiceImpl implements PayService {
                     .set(Post::getTopTime, LocalDateTime.now().withNano(0))) != 1) {
                 throw new IllegalStateException("付费置顶帖子失败");
             }
+            if (feedCache != null) feedCache.evictPost(post.getId(), null);
             return;
         }
 

@@ -1,6 +1,7 @@
 package com.hkuer.hkuer.controller.userface;
 
 import com.hkuer.hkuer.common.Result;
+import com.hkuer.hkuer.ratelimit.RateLimit;
 import com.hkuer.hkuer.service.userface.AttachmentService;
 import com.hkuer.hkuer.service.userface.OssService;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -31,6 +32,8 @@ public class FileController {
      * @param module 模块名，默认 "common"（可选值如 avatar、post 等）
      * @return 文件的完整 HTTPS 访问链接
      */
+    @RateLimit(key = "file:upload:ip", capacity = 20, refillTokens = 20, dimension = RateLimit.Dimension.IP)
+    @RateLimit(key = "file:upload:user", capacity = 30, refillTokens = 30, dimension = RateLimit.Dimension.USER)
     @PostMapping("/upload")
     public Result upload(@RequestParam("file") MultipartFile file,
             @RequestParam(value = "module", defaultValue = "common") String module) {

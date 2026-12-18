@@ -36,6 +36,8 @@ public class CommentServiceImpl implements CommentService {
 
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     private MeshNotificationService meshNotifications;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private MeshFeedCacheService feedCache;
     private final com.hkuer.hkuer.service.userface.MuteService muteService;
     private final CommentArticleMapper commentArticleMapper;
     private final CommentRelationMapper commentRelationMapper;
@@ -88,6 +90,7 @@ public class CommentServiceImpl implements CommentService {
         ca.setCreatedAt(LocalDateTime.now().withNano(0));
         ca.setUpdatedAt(LocalDateTime.now().withNano(0));
         commentArticleMapper.insert(ca);
+        if(feedCache!=null)feedCache.evictDetail(ca.getPostId());
         if(meshNotifications!=null)meshNotifications.post(ca.getPostId(),userId,"comment","你的内容有了新评论",content);
         return Result.success(callId);
     }
@@ -142,6 +145,7 @@ public class CommentServiceImpl implements CommentService {
         rel.setCreatedAt(LocalDateTime.now().withNano(0));
         rel.setUpdatedAt(LocalDateTime.now().withNano(0));
         commentRelationMapper.insert(rel);
+        if(feedCache!=null)feedCache.evictDetail(rel.getPostId());
         if(meshNotifications!=null)meshNotifications.post(rel.getPostId(),userId,"comment","你的内容有了新回复",replyContent);
         return Result.success(reId);
     }
@@ -406,6 +410,7 @@ public class CommentServiceImpl implements CommentService {
             } else {
                 // 真删
                 commentArticleMapper.deleteById(root.getCallId());
+                if(feedCache!=null&&root.getPostId()!=null)feedCache.evictDetail(root.getPostId());
                 return Result.success("deleted");
             }
         }
@@ -430,6 +435,7 @@ public class CommentServiceImpl implements CommentService {
             return Result.success("soft_deleted");
         } else {
             commentRelationMapper.deleteById(rel.getReId());
+            if(feedCache!=null&&rel.getPostId()!=null)feedCache.evictDetail(rel.getPostId());
             return Result.success("deleted");
         }
     }

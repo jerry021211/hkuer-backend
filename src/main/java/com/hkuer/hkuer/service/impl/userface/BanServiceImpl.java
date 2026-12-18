@@ -219,18 +219,23 @@ public class BanServiceImpl implements BanService {
         LocalDateTime now = LocalDateTime.now();
 
         if (banEndTime == null || banEndTime.isBefore(now)) {
-            // 封号已过期，自动解封
-            userMapper.update(null, new UpdateWrapper<User>()
+            int nextStatus = (user.getMuteEndTime() != null && user.getMuteEndTime().isAfter(now)) ? 1 : STATUS_NORMAL;
+            UpdateWrapper<User> unban = new UpdateWrapper<User>()
                     .eq("id", userId)
-                    .set("status", STATUS_NORMAL)
-                    .set("ban_end_time", null));
-
-            // 删除可能存在的 Redis Key
-            String key = BAN_KEY_PREFIX + userId;
-            stringRedisTemplate.delete(key);
-
-            log.info("用户 {} 封号已过期，自动解封", userId);
-            return false; // 已自动解封，用户可以登录
+                    .eq("status", STATUS_BANNED)
+                    .set("status", nextStatus)
+                    .set("ban_end_time", null);
+            if (banEndTime == null) {
+                unban.isNull("ban_end_time");
+            } else {
+                unban.lt("ban_end_time", now);
+            }
+            if (userMapper.update(null, unban) == 1) {
+                stringRedisTemplate.delete(BAN_KEY_PREFIX + userId);
+                log.info("用户 {} 封号已过期，自动解封为 status={}", userId, nextStatus);
+                return false;
+            }
+            return true;
         }
 
         // 4. 封号未过期，检查 Redis 中是否存在 Key
@@ -327,20 +332,20 @@ public class BanServiceImpl implements BanService {
             for (User user : bannedUsers) {
                 LocalDateTime banEndTime = user.getBanEndTime();
                 
-                // 如果封号已过期，自动解封
+                // 如果封号已过期，用 CAS 自动解封并保留仍然有效的禁言状态
                 if (banEndTime != null && banEndTime.isBefore(now)) {
-                    // 更新数据库：设置 status=0，清空 ban_end_time
-                    userMapper.update(null, new UpdateWrapper<User>()
+                    int nextStatus = (user.getMuteEndTime() != null && user.getMuteEndTime().isAfter(now)) ? 1 : STATUS_NORMAL;
+                    int updated = userMapper.update(null, new UpdateWrapper<User>()
                             .eq("id", user.getId())
-                            .set("status", STATUS_NORMAL)
+                            .eq("status", STATUS_BANNED)
+                            .lt("ban_end_time", now)
+                            .set("status", nextStatus)
                             .set("ban_end_time", null));
-
-                    // 删除可能存在的 Redis Key（理论上应该已经过期，但为了保险起见）
-                    String key = BAN_KEY_PREFIX + user.getId();
-                    stringRedisTemplate.delete(key);
-
-                    cleanedCount++;
-                    log.info("定时任务：用户 {} 封号已过期，自动解封", user.getId());
+                    if (updated == 1) {
+                        stringRedisTemplate.delete(BAN_KEY_PREFIX + user.getId());
+                        cleanedCount++;
+                        log.info("定时任务：用户 {} 封号已过期，自动解封为 status={}", user.getId(), nextStatus);
+                    }
                 }
             }
 

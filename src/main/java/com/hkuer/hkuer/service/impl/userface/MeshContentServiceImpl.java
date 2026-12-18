@@ -364,7 +364,16 @@ public class MeshContentServiceImpl implements MeshContentService {
         switch(kind){
             case "like" -> {if(enabled)mapper.likeAnswer(id,user);else mapper.unlikeAnswer(id,user);}
             case "delete" -> {if(!user.equals(answer.get("authorId")) && !isAdmin())throw new BusinessException("403","无权删除");mapper.deleteAnswer(id);feedCache.evictPost(questionId,"qa");}
-            case "accept" -> {if(!user.equals(q.get("authorId")))throw new BusinessException("403","仅提问者可以采纳回答");mapper.acceptAnswer(questionId,enabled?id:0);}
+            case "accept" -> {
+                var lockedPost = mapper.lockPost(questionId);
+                if (lockedPost == null || ((Number) lockedPost.get("status")).intValue() != 1)
+                    throw new BusinessException("404", "问题不存在或暂不可见");
+                if (!user.equals(lockedPost.get("authorId")))
+                    throw new BusinessException("403", "仅提问者可以采纳回答");
+                if (enabled) mapper.acceptAnswer(questionId, id);
+                else mapper.unacceptAnswer(questionId, id);
+                feedCache.evictDetail(questionId);
+            }
             default -> throw new BusinessException("400","无效操作");
         }
     }

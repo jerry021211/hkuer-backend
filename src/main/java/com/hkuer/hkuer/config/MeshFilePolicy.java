@@ -2,11 +2,10 @@ package com.hkuer.hkuer.config;
 import com.hkuer.hkuer.mapper.userface.AttachmentMapper;
 import com.hkuer.hkuer.exception.BusinessException;
 import com.hkuer.hkuer.utils.UserContext;
-import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 import org.springframework.web.multipart.MultipartFile;
 import lombok.RequiredArgsConstructor;
-@Component @Profile("mesh") @RequiredArgsConstructor
+@Component @RequiredArgsConstructor
 public class MeshFilePolicy {
  private final AttachmentMapper files;
  public void beforeUpload(String module){if(!"avatar".equals(module)&&UserContext.getCurrentUserId()==null)throw new BusinessException("401","请先登录再上传");}

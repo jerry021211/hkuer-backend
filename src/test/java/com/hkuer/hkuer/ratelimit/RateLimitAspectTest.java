@@ -81,18 +81,18 @@ class RateLimitAspectTest {
     }
 
     @Test
-    void trustedProxyUsesFirstNonblankForwardedThenRealThenRemote() {
+    void trustedProxyUsesRealIpThenRightmostForwardedThenRemote() {
         ReflectionTestUtils.setField(aspect, "trustProxy", true);
         var controller = proxy(new LikeController(mock(LikeService.class)));
-        request.addHeader("X-Forwarded-For", " , 198.51.100.1, 198.51.100.3");
+        request.addHeader("X-Forwarded-For", "198.51.100.1, 198.51.100.3 , ");
         request.addHeader("X-Real-IP", " 198.51.100.2 ");
         controller.doLike(1L);
-        request.removeHeader("X-Forwarded-For");
-        controller.undoLike(1L);
         request.removeHeader("X-Real-IP");
+        controller.undoLike(1L);
+        request.removeHeader("X-Forwarded-For");
         controller.doLike(1L);
-        verify(limiter).acquire("interaction:like", "ip:198.51.100.1", 60, 60, 60);
         verify(limiter).acquire("interaction:like", "ip:198.51.100.2", 60, 60, 60);
+        verify(limiter).acquire("interaction:like", "ip:198.51.100.3", 60, 60, 60);
         verify(limiter).acquire("interaction:like", "ip:192.0.2.1", 60, 60, 60);
     }
 

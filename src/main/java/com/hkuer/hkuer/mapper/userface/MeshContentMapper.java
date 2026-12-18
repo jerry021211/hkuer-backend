@@ -165,9 +165,17 @@ public interface MeshContentMapper {
     @Insert("INSERT IGNORE INTO answer_like(answer_id,user_id) VALUES(#{id},#{user})") void likeAnswer(@Param("id") long id,@Param("user") String user);
     @Delete("DELETE FROM answer_like WHERE answer_id=#{id} AND user_id=#{user}") void unlikeAnswer(@Param("id") long id,@Param("user") String user);
     @Update("UPDATE answer SET status=2 WHERE id=#{id}") void deleteAnswer(long id);
+    @Select("SELECT id,author_id authorId,status FROM post WHERE id=#{id} FOR UPDATE") Map<String,Object> lockPost(long id);
     @Select("SELECT author_id authorId,question_id questionId,status FROM answer WHERE id=#{id} FOR UPDATE") Map<String,Object> lockAnswer(long id);
     @Update("UPDATE answer SET content=#{content},anonymous=#{anonymous} WHERE id=#{id}") void updateAnswer(@Param("id")long id,@Param("content")String content,@Param("anonymous")boolean anonymous);
-    @Update("UPDATE answer SET accepted=(id=#{answerId}) WHERE question_id=#{id}") void acceptAnswer(@Param("id") long id,@Param("answerId") long answerId);
+    @Update("UPDATE answer SET accepted=(id=#{answerId} AND status=1) WHERE question_id=#{id}") void acceptAnswer(@Param("id") long id,@Param("answerId") long answerId);
+    @Update("UPDATE answer SET accepted=false WHERE question_id=#{id} AND id=#{answerId}") void unacceptAnswer(@Param("id") long id,@Param("answerId") long answerId);
+    @Delete("DELETE FROM post_meta WHERE post_id=#{postId}") void deletePostMeta(long postId);
+    @Delete("DELETE FROM market_item WHERE post_id=#{postId}") void deleteMarketItem(long postId);
+    @Delete("DELETE FROM rental_post WHERE post_id=#{postId}") void deleteRentalPost(long postId);
+    @Delete("DELETE FROM question_interaction WHERE question_id=#{postId}") void deleteQuestionInteractions(long postId);
+    @Delete("DELETE al FROM answer_like al JOIN answer a ON a.id=al.answer_id WHERE a.question_id=#{postId}") void deleteAnswerLikesByQuestion(long postId);
+    @Delete("DELETE FROM answer WHERE question_id=#{postId}") void deleteAnswersByQuestion(long postId);
     @Insert("INSERT INTO notification(id,user_id,actor_id,kind,title,content,target_path) VALUES(#{id},#{recipient},#{actor},#{kind},#{title},#{content},#{path})")
     void notify(@Param("id") long id,@Param("recipient") String recipient,@Param("actor") String actor,@Param("kind") String kind,@Param("title") String title,@Param("content") String content,@Param("path") String path);
     @Insert("INSERT INTO market_item(post_id,price,negotiable,brand,trade_location,condition_label) VALUES(#{id},#{r.price},#{r.negotiable},#{r.brand},#{r.tradeLocation},#{r.conditionLabel})")

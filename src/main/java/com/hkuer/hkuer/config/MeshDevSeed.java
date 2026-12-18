@@ -8,7 +8,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import java.time.LocalDateTime;
 
-@Configuration @Profile("mesh")
+@Configuration @Profile("mesh & !prod")
 public class MeshDevSeed {
     @Bean ApplicationRunner meshAdmin(UserMapper users, com.hkuer.hkuer.mapper.userface.MeshAccountMapper badges,@Value("${mesh.dev.admin-password}") String password) {
         return args -> {

@@ -90,21 +90,36 @@ public class UserServiceImpl implements UserService {
             throw new BusinessException("400", "用户名已存在");
         }
 
-        // 检查邮箱是否已被注册（验证码为null表示已注册）
+        // 检查邮箱是否已被注册（已设置密码的记录表示正式注册用户）
+        String normalizedEmail = request.getEmail().trim().toLowerCase(Locale.ROOT);
         User existingEmail = userMapper.selectOne(new QueryWrapper<User>()
                 .eq("email", request.getEmail())
-                .isNull("verification_code"));
+                .isNotNull("password"));
         if (existingEmail != null) {
             throw new BusinessException("400", "该邮箱已被注册");
         }
 
-        // 验证邮箱验证码
+        // 限制注册验证码尝试次数，防止 6 位数字被暴力破解
+        String attemptsKey = "registration:attempts:" + normalizedEmail;
+        Long attempts = stringRedisTemplate.opsForValue().increment(attemptsKey);
+        if (attempts != null && attempts == 1L) {
+            stringRedisTemplate.expire(attemptsKey, 6, TimeUnit.MINUTES);
+        }
+        if (attempts != null && attempts > 5L) {
+            userMapper.delete(new QueryWrapper<User>()
+                    .eq("email", request.getEmail())
+                    .isNull("password"));
+            return Result.error("429", "验证码尝试次数过多，请重新获取");
+        }
+
+        // 验证邮箱验证码（仅匹配未完成注册的临时记录）
         User userWithCode = userMapper.selectOne(new QueryWrapper<User>()
                 .eq("email", request.getEmail())
-                .eq("verification_code", request.getVerificationCode()));
+                .eq("verification_code", request.getVerificationCode())
+                .isNull("password"));
 
         if (userWithCode == null) {
-            throw new BusinessException("400", "验证码错误或已过期");
+            return Result.error("400", "验证码错误或已过期");
         }
 
         // 检查验证码是否过期（6分钟）
@@ -113,11 +128,12 @@ public class UserServiceImpl implements UserService {
             LocalDateTime codeCreatedAt = userWithCode.getCreatedAt();
             // 验证码有效期为6分钟
             if (codeCreatedAt.plusMinutes(6).isBefore(now)) {
-                // 验证码已过期，删除临时记录
+                // 验证码已过期，删除临时记录（返回 Result 而非抛异常，保证删除提交）
                 if (userWithCode.getId() != null && userWithCode.getId().startsWith("temp_")) {
                     userMapper.deleteById(userWithCode.getId());
                 }
-                throw new BusinessException("400", "验证码已过期，请重新获取");
+                stringRedisTemplate.delete(attemptsKey);
+                return Result.error("400", "验证码已过期，请重新获取");
             }
         }
 
@@ -132,37 +148,47 @@ public class UserServiceImpl implements UserService {
 
         if(decryptedPassword.length()<6||decryptedPassword.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>72)throw new BusinessException("400","密码至少 6 位且不超过 72 字节");
 
-        // 验证码验证成功，将临时记录升级为正式用户
-        User user = userWithCode;
-        user.setUsername(request.getUsername());
-        // 使用BCrypt加密明文密码
-        user.setPassword(passwordEncoder.encode(decryptedPassword));
-        user.setNickname(request.getNickname());
-        user.setEmail(request.getEmail());
-        user.setVerificationCode(null); // 验证成功后清空验证码，防止重复使用
-        user.setStatus(0); // 设置为正常状态
-        user.setUsertype(0); // 默认用户类型为0
-        user.setCreatedAt(LocalDateTime.now().withNano(0));
-
-        // 可选头像：如果传了，则保存
+        String avatar = null;
         if (request.getAvatar() != null && !request.getAvatar().trim().isEmpty()) {
-            user.setAvatar(request.getAvatar().trim());
+            avatar = request.getAvatar().trim();
+            if (!isValidAvatarUrl(avatar)) {
+                throw new BusinessException("400", "头像地址不合法");
+            }
         }
 
-        // 使用 updateById 将临时记录“升级”为正式用户记录
-        userMapper.updateById(user);
+        // 显式清空 verification_code 为 NULL（避免 MyBatis-Plus updateById 忽略 null），并以 password IS NULL 做并发 CAS
+        LocalDateTime registeredAt = LocalDateTime.now().withNano(0);
+        UpdateWrapper<User> upgrade = new UpdateWrapper<User>()
+                .eq("id", userWithCode.getId())
+                .isNull("password")
+                .set("username", request.getUsername())
+                .set("password", passwordEncoder.encode(decryptedPassword))
+                .set("nickname", request.getNickname())
+                .set("email", request.getEmail())
+                .set("verification_code", null)
+                .set("status", 0)
+                .set("usertype", 0)
+                .set("created_at", registeredAt);
+        if (avatar != null) {
+            upgrade.set("avatar", avatar);
+        }
+        int upgraded = userMapper.update(null, upgrade);
+        if (upgraded != 1) {
+            throw new BusinessException("409", "该邮箱已被注册");
+        }
+        stringRedisTemplate.delete(attemptsKey);
 
         // Allocate a permanent registration position under one row lock. Temporary
         // verification records and deleted accounts must not recycle early badges.
         long registrationRank = meshAccountMapper.lockRegistrationSequence() + 1;
-        meshAccountMapper.registerRank(user.getId(), registrationRank);
+        meshAccountMapper.registerRank(userWithCode.getId(), registrationRank);
         meshAccountMapper.advanceRegistrationSequence(registrationRank);
         if (registrationRank <= 1000) {
-            meshAccountMapper.award(user.getId(), registrationRank <= 200 ? "GENESIS" : "PIONEER");
+            meshAccountMapper.award(userWithCode.getId(), registrationRank <= 200 ? "GENESIS" : "PIONEER");
         }
 
         // 只有一切顺利，才返回成功
-        return Result.success(user.getId());
+        return Result.success(userWithCode.getId());
     }
 
     @Override
@@ -175,13 +201,15 @@ public class UserServiceImpl implements UserService {
             return Result.error("400", "邮箱格式不正确");
         }
 
-        // 检查邮箱是否已被注册
+        // 检查邮箱是否已被注册（以已设置密码为准，避免 verification_code 残留导致误判）
         User existingUser = userMapper.selectOne(new QueryWrapper<User>().eq("email", email));
-        if (existingUser != null && existingUser.getVerificationCode() == null) {
+        if (existingUser != null && existingUser.getPassword() != null) {
             return Result.error("400", "该邮箱已被注册");
         }
 
-        if(!Boolean.TRUE.equals(stringRedisTemplate.opsForValue().setIfAbsent("registration:cooldown:"+email.toLowerCase(java.util.Locale.ROOT),"1",60,TimeUnit.SECONDS)))return Result.error("429","请 60 秒后再发送验证码");
+        String normalizedEmail = email.toLowerCase(java.util.Locale.ROOT);
+        if(!Boolean.TRUE.equals(stringRedisTemplate.opsForValue().setIfAbsent("registration:cooldown:"+normalizedEmail,"1",60,TimeUnit.SECONDS)))return Result.error("429","请 60 秒后再发送验证码");
+        stringRedisTemplate.delete("registration:attempts:" + normalizedEmail);
 
         // 生成6位随机验证码
         Random random = new java.security.SecureRandom();
@@ -191,11 +219,15 @@ public class UserServiceImpl implements UserService {
         // 否则创建临时记录
         LocalDateTime now = LocalDateTime.now().withNano(0);
         if (existingUser != null) {
-            // 更新验证码和创建时间（重新发送验证码时重置过期时间）
-            userMapper.update(null, new UpdateWrapper<User>()
+            // 仅更新未注册的临时记录（password IS NULL），绝不覆写正式用户
+            int updated = userMapper.update(null, new UpdateWrapper<User>()
                     .eq("email", email)
+                    .isNull("password")
                     .set("verification_code", verificationCode)
                     .set("created_at", now));
+            if (updated == 0) {
+                return Result.error("400", "该邮箱已被注册");
+            }
         } else {
             // 创建临时用户记录存储验证码（使用临时ID）
             String tempId = "temp_" + java.util.UUID.randomUUID().toString();
@@ -406,9 +438,24 @@ public class UserServiceImpl implements UserService {
             return Result.error("404", "用户不存在");
         }
 
+        if (muteService != null && muteService.isMuted(userId)) {
+            return Result.error("403", "禁言期间暂不能修改资料");
+        }
+
         // 2. 参数校验
-        if (request.getNickname() != null && request.getNickname().trim().isEmpty()) {
-            return Result.error("400", "昵称不能为空");
+        if (request.getNickname() != null) {
+            String trimmedNickname = request.getNickname().trim();
+            if (trimmedNickname.isEmpty() || trimmedNickname.length() > 20) {
+                return Result.error("400", "昵称需为 1-20 字");
+            }
+        }
+
+        String avatarUrl = null;
+        if (request.getAvatar() != null) {
+            avatarUrl = request.getAvatar().trim();
+            if (!avatarUrl.isEmpty() && !isValidAvatarUrl(avatarUrl)) {
+                return Result.error("400", "头像地址不合法");
+            }
         }
 
         // 3. 构建更新对象
@@ -419,9 +466,7 @@ public class UserServiceImpl implements UserService {
             updateUser.setNickname(request.getNickname().trim());
         }
 
-        String avatarUrl = null;
-        if (request.getAvatar() != null) {
-            avatarUrl = request.getAvatar().trim();
+        if (avatarUrl != null) {
             updateUser.setAvatar(avatarUrl);
         }
 
@@ -478,9 +523,10 @@ public class UserServiceImpl implements UserService {
             return Result.error("404", "用户不存在");
         }
 
-        // 更新用户权限：直接使用传入的值（0-普通用户，1-管理员）
-        user.setUsertype(usertype);
-        int updateCount = userMapper.updateById(user);
+        // 仅更新 usertype 列，避免覆盖并发封禁/禁言/资料更新
+        int updateCount = userMapper.update(null, new UpdateWrapper<User>()
+                .eq("id", userId)
+                .set("usertype", usertype));
 
         if (updateCount > 0) {
             String message = usertype == 1 ? "已设置为管理员" : "已取消管理员权限";
@@ -488,6 +534,13 @@ public class UserServiceImpl implements UserService {
         } else {
             return Result.error("500", "用户权限更新失败");
         }
+    }
+
+    private boolean isValidAvatarUrl(String url) {
+        if (url == null || url.length() > 1024) {
+            return false;
+        }
+        return url.startsWith("https://") || url.startsWith("/java/media/");
     }
 
     @Override

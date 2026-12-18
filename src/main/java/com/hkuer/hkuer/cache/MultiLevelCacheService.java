@@ -131,6 +131,9 @@ public class MultiLevelCacheService {
         var snapshot = List.copyOf(keys);
         afterCommit(() -> {
             var local = namespaces.get(namespace).local();
+            try {
+                redis.delete(snapshot);
+            } catch (RuntimeException ignored) {}
             for (String key : snapshot) {
                 String id = namespace + ":" + key;
                 var flight = flights.get(id);
@@ -138,15 +141,20 @@ public class MultiLevelCacheService {
                     synchronized (flight) { flights.remove(id, flight); }
                 }
             }
-            try {
-                redis.delete(snapshot);
-            } catch (RuntimeException ignored) {}
             local.invalidateAll(snapshot);
         });
     }
 
     public void evictNamespaceLocal(String namespace) {
-        afterCommit(() -> namespaces.get(namespace).local().invalidateAll());
+        afterCommit(() -> {
+            String prefix = namespace + ":";
+            flights.forEach((id, flight) -> {
+                if (id.startsWith(prefix)) {
+                    synchronized (flight) { flights.remove(id, flight); }
+                }
+            });
+            namespaces.get(namespace).local().invalidateAll();
+        });
     }
 
     public static void afterCommit(Runnable action) {

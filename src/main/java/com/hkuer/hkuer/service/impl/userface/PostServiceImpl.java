@@ -50,6 +50,8 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 @RequiredArgsConstructor
 public class PostServiceImpl implements PostService {
     @org.springframework.beans.factory.annotation.Autowired(required=false) private MeshFeedCacheService feedCache;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private com.hkuer.hkuer.mapper.userface.MeshContentMapper meshContentMapper;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private com.hkuer.hkuer.mapper.userface.PostAppealMapper postAppealMapper;
     @org.springframework.beans.factory.annotation.Autowired
     private SnowflakeIdGenerator idGenerator;
 
@@ -78,9 +80,9 @@ public class PostServiceImpl implements PostService {
      */
     private static final Safelist SAFE_LIST = Safelist.relaxed()
             .preserveRelativeLinks(true)
-            .addAttributes("img", "src", "alt", "width", "height", "style")
+            .addAttributes("img", "src", "alt", "width", "height")
             .addAttributes("a", "href", "target")
-            .addAttributes(":all", "class", "style")
+            .addEnforcedAttribute("a", "rel", "noopener noreferrer")
             .addProtocols("img", "src", "http", "https")
             .removeTags("script", "iframe", "object", "embed", "form", "input");
 
@@ -261,6 +263,25 @@ public class PostServiceImpl implements PostService {
         // 2'. 删除MySQL中的收藏记录
         favoriteMapper.delete(new QueryWrapper<Favorite>()
                 .eq("target_id", postId));
+
+        // 3. 清理社区扩展表、标签倒排表、问答子表并关闭待处理申诉，避免孤儿数据和审核 404
+        if (meshContentMapper != null) {
+            meshContentMapper.deletePostTags(postId);
+            meshContentMapper.deleteQuestionInteractions(postId);
+            meshContentMapper.deleteAnswerLikesByQuestion(postId);
+            meshContentMapper.deleteAnswersByQuestion(postId);
+            meshContentMapper.deleteMarketItem(postId);
+            meshContentMapper.deleteRentalPost(postId);
+            meshContentMapper.deletePostMeta(postId);
+        }
+        if (postAppealMapper != null) {
+            postAppealMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<com.hkuer.hkuer.entity.PO.PostAppeal>()
+                    .eq("post_id", postId)
+                    .eq("status", 0)
+                    .set("status", 2)
+                    .set("admin_reply", "关联帖子已删除")
+                    .set("handle_time", LocalDateTime.now().withNano(0)));
+        }
 
         // 4. 最后删除post记录
         int result = postMapper.deleteById(postId);

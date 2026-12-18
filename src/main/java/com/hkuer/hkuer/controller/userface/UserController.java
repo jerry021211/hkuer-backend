@@ -54,6 +54,9 @@ public class UserController {
         return userService.sendVerificationCode(request.getEmail());
     }
 
+    @RateLimit(key = "reg:ip", capacity = 20, refillTokens = 20)
+    @RateLimit(key = "reg:email", capacity = 10, refillTokens = 10, refillPeriodSeconds = 600,
+            dimension = RateLimit.Dimension.PARAM, param = "#request?.email")
     @PostMapping("/insert")
     public Result insert(@RequestBody UserInsertRequest request) {
         return userService.insertUser(request);

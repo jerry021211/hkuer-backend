@@ -49,19 +49,29 @@ public class AttachmentServiceImpl implements AttachmentService {
     }
 
     @Override
-    @Transactional
     public int cleanAllPending() {
-        // 1. 查出所有 status=0 的临时附件
+        // 仅清理超过 24 小时的临时附件，避免误删正在编辑中的上传，且不在数据库事务内执行 OSS 网络调用
+        LocalDateTime cutoff = LocalDateTime.now().minusHours(24);
         List<Attachment> pendingList = attachmentMapper.selectList(
                 new LambdaQueryWrapper<Attachment>()
-                        .eq(Attachment::getStatus, 0));
+                        .eq(Attachment::getStatus, 0)
+                        .lt(Attachment::getCreateTime, cutoff)
+                        .last("LIMIT 500"));
 
         if (pendingList.isEmpty()) {
             return 0;
         }
 
-        // 2. 逐条删除 OSS 文件
+        int cleaned = 0;
         for (Attachment att : pendingList) {
+            // 先按 status=0 CAS 删库；若已被并发激活为 status=1，则跳过 OSS 删除
+            int deleted = attachmentMapper.delete(new LambdaQueryWrapper<Attachment>()
+                    .eq(Attachment::getId, att.getId())
+                    .eq(Attachment::getStatus, 0));
+            if (deleted != 1) {
+                continue;
+            }
+            cleaned++;
             try {
                 ossService.deleteFile(att.getUrl());
                 log.info("清理临时 OSS 文件: {}", att.getUrl());
@@ -70,12 +80,6 @@ public class AttachmentServiceImpl implements AttachmentService {
             }
         }
 
-        // 3. 批量删除数据库记录
-        List<Long> ids = pendingList.stream()
-                .map(Attachment::getId)
-                .toList();
-        attachmentMapper.deleteBatchIds(ids);
-
-        return pendingList.size();
+        return cleaned;
     }
 }

@@ -175,6 +175,7 @@ public class ReportServiceImpl implements ReportService {
         // 7. 更新举报记录
         UpdateWrapper<Report> updateWrapper = new UpdateWrapper<>();
         updateWrapper.eq("id", reportIdLong)
+                .eq("status", 0)
                 .set("status", request.getStatus())
                 .set("handler_id", handlerId)
                 .set("handle_time", LocalDateTime.now())
@@ -186,7 +187,7 @@ public class ReportServiceImpl implements ReportService {
             log.info("管理员 {} 处理了举报 {}，处理结果: {}", handlerId, reportIdLong, statusText);
             return Result.success("处理成功");
         } else {
-            return Result.error("500", "处理失败，请重试");
+            return Result.error("409", "该举报已被其他管理员处理");
         }
     }
 
@@ -209,6 +210,19 @@ public class ReportServiceImpl implements ReportService {
         Page<Report> pageParam = new Page<>(page, size);
         Page<Report> pageResult = reportMapper.selectPage(pageParam, queryWrapper);
 
+        java.util.Set<String> userIds = new java.util.HashSet<>();
+        for (Report r : pageResult.getRecords()) {
+            if (r.getReporterId() != null) userIds.add(r.getReporterId());
+            if (r.getTargetUserId() != null) userIds.add(r.getTargetUserId());
+        }
+        Map<String, User> userMap = new java.util.HashMap<>();
+        if (!userIds.isEmpty()) {
+            List<User> loadedUsers = userMapper.selectBatchIds(userIds);
+            if (loadedUsers != null) {
+                for (User u : loadedUsers) { if (u != null && u.getId() != null) userMap.put(u.getId(), u); }
+            }
+        }
+
         // 转换为 VO
         List<ReportResponse> records = new ArrayList<>();
 
@@ -230,7 +244,7 @@ public class ReportServiceImpl implements ReportService {
 
             // 查询举报人信息
             if (report.getReporterId() != null) {
-                User reporter = userMapper.selectById(report.getReporterId());
+                User reporter = userMap.get(report.getReporterId());
                 if (reporter != null) {
                     response.setReporterUsername(reporter.getUsername());
                     response.setReporterNickname(reporter.getNickname());
@@ -239,7 +253,7 @@ public class ReportServiceImpl implements ReportService {
 
             // 查询被举报目标作者信息
             if (report.getTargetUserId() != null) {
-                User targetUser = userMapper.selectById(report.getTargetUserId());
+                User targetUser = userMap.get(report.getTargetUserId());
                 if (targetUser != null) {
                     response.setTargetUsername(targetUser.getUsername());
                     response.setTargetNickname(targetUser.getNickname());

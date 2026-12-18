@@ -21,6 +21,7 @@ import static org.mockito.Mockito.*;
 class MeshCourseServiceCacheTest {
     private static final String GEN = "hkuer:cache:course:gen";
     private final MeshCourseMapper mapper = mock(MeshCourseMapper.class);
+    private final com.hkuer.hkuer.mapper.userface.UserMapper userMapper = mock(com.hkuer.hkuer.mapper.userface.UserMapper.class);
     private final StringRedisTemplate redis = mock(StringRedisTemplate.class);
     @SuppressWarnings("unchecked")
     private final ValueOperations<String,String> values = mock(ValueOperations.class);
@@ -29,7 +30,7 @@ class MeshCourseServiceCacheTest {
     private final MultiLevelCacheService levels = new MultiLevelCacheService(redis,json);
     private final MeshCourseCacheService cache = new MeshCourseCacheService(levels,redis);
     private final MeshCourseServiceImpl service = new MeshCourseServiceImpl(json,cache,null,null,mapper,
-            mock(SnowflakeIdGenerator.class),mock(MuteService.class));
+            userMapper,mock(SnowflakeIdGenerator.class),mock(MuteService.class));
 
     @BeforeEach void setup() {
         UserContext.clear();
@@ -144,6 +145,10 @@ class MeshCourseServiceCacheTest {
         service.action(11,"vote",true);
         service.vote(11,true,4,"Great");
         service.review(11,Map.of("overall",4));
+        var admin = new com.hkuer.hkuer.entity.PO.User();
+        admin.setId("a");
+        admin.setUsertype(1);
+        when(userMapper.selectById("a")).thenReturn(admin);
         service.create(Map.of("code","COMP1001","name","Programming","level","UG","subject","COMP"));
         verify(values,times(6)).increment(GEN);
     }

@@ -64,7 +64,10 @@ public class TeacherCommentServiceImpl extends ServiceImpl<TeacherCommentMapper,
         if (!StringUtils.hasText(content)) {
             return Result.error("400", "评论内容不能为空");
         }
-        content = content.trim();
+        content = org.jsoup.Jsoup.clean(content.trim(), org.jsoup.safety.Safelist.none()).trim();
+        if (content.isEmpty()) {
+            return Result.error("400", "评论内容不能为空");
+        }
         if (content.length() > CONTENT_MAX_LENGTH) {
             return Result.error("400", "评论内容长度不能超过" + CONTENT_MAX_LENGTH + "字");
         }
@@ -100,6 +103,7 @@ public class TeacherCommentServiceImpl extends ServiceImpl<TeacherCommentMapper,
         Page<TeacherComment> pageParam = new Page<>(current, size);
         LambdaQueryWrapper<TeacherComment> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(TeacherComment::getTeacherId, teacherId)
+                .eq(TeacherComment::getStatus, STATUS_NORMAL)
                 .orderByDesc(TeacherComment::getCreatedAt);
 
         IPage<TeacherComment> pageResult = page(pageParam, wrapper);

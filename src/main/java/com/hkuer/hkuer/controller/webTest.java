@@ -2,6 +2,7 @@ package com.hkuer.hkuer.controller;
 
 import com.hkuer.hkuer.common.Result;
 import com.hkuer.hkuer.exception.CustomerException;
+import org.springframework.context.annotation.Profile;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -9,7 +10,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 @RestController
-
+@Profile("dev")
 public class webTest {
     @GetMapping("/hello")
     public Result hello() {

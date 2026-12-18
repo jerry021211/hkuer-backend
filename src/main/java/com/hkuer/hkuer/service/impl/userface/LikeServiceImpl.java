@@ -24,6 +24,8 @@ public class LikeServiceImpl implements LikeService {
 
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     private MeshNotificationService meshNotifications;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private MeshFeedCacheService feedCache;
     private final LikeMapper likeMapper;
     private final PostMapper postMapper;
     private final InteractionCacheService cacheService;
@@ -59,6 +61,7 @@ public class LikeServiceImpl implements LikeService {
             if (postMapper.incrementLikeCount(targetId, 1) != 1) {
                 throw new IllegalStateException("更新点赞数失败");
             }
+            if (feedCache != null) feedCache.evictDetail(targetId);
             count++;
         }
         return Result.success(count);
@@ -89,6 +92,7 @@ public class LikeServiceImpl implements LikeService {
             if (postMapper.incrementLikeCount(targetId, -1) != 1) {
                 throw new IllegalStateException("更新点赞数失败");
             }
+            if (feedCache != null) feedCache.evictDetail(targetId);
             count = Math.max(0L, count - 1);
         }
         return Result.success(count);

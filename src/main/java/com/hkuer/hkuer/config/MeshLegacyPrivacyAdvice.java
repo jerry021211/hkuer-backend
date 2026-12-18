@@ -3,7 +3,6 @@ import com.hkuer.hkuer.common.Result;
 import com.hkuer.hkuer.entity.VO.PostResponse;
 import com.hkuer.hkuer.mapper.userface.MeshContentMapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
-import org.springframework.context.annotation.Profile;
 import org.springframework.core.MethodParameter;
 import org.springframework.http.*;
 import org.springframework.http.converter.HttpMessageConverter;
@@ -13,7 +12,7 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseBodyAdvice;
 import lombok.RequiredArgsConstructor;
 
 /** Anonymous posts must remain anonymous through the legacy API too. */
-@Profile("mesh") @RestControllerAdvice @RequiredArgsConstructor
+@RestControllerAdvice @RequiredArgsConstructor
 public class MeshLegacyPrivacyAdvice implements ResponseBodyAdvice<Object> {
  private final MeshContentMapper mapper;
  public boolean supports(MethodParameter p,Class<? extends HttpMessageConverter<?>> converter){return true;}

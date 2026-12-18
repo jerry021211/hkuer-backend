@@ -21,6 +21,7 @@ import java.io.IOException;
 public class WebConfig implements WebMvcConfigurer {
 
     private final BanInterceptor banInterceptor;
+    private final AdminInterceptor adminInterceptor;
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
     private final CsrfProtectionFilter csrfProtectionFilter;
     private final AllowedOriginSupport allowedOriginSupport;
@@ -49,6 +50,9 @@ public class WebConfig implements WebMvcConfigurer {
                 .addPathPatterns("/**")
                 .excludePathPatterns(WHITELIST_PATHS)
                 .order(1); // 优先级高
+        registry.addInterceptor(adminInterceptor)
+                .addPathPatterns("/console/**")
+                .order(2);
     }
 
     @Bean

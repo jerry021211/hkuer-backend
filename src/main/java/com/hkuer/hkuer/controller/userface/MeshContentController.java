@@ -41,6 +41,7 @@ public class MeshContentController {
     @PostMapping("/content/{id}/edit") public Result update(@PathVariable long id,@RequestBody MeshContentRequest request){return service.update(id,request);}
     public record StatusRequest(String status){}
     @PostMapping("/content/{id}/status") public Result status(@PathVariable long id,@RequestBody StatusRequest r){service.status(id,r.status());return Result.success();}
+    @RateLimit(key = "content:batch", capacity = 5, refillTokens = 5, dimension = RateLimit.Dimension.USER)
     @PostMapping("/market/batch") public Result batch(@RequestBody java.util.List<MeshContentRequest> r,@RequestHeader(value="Idempotency-Key",required=false)String key){return Result.success(service.batch(r,key));}
     @GetMapping("/public/rental/{id}/matches")public Result matches(@PathVariable long id){return Result.success(service.matches(id));}
     @GetMapping("/public/questions/{id}/answers") public Result answers(@PathVariable long id){return Result.success(service.answers(id));}

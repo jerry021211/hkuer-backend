@@ -33,6 +33,8 @@ public class PostAppealServiceImpl implements PostAppealService {
     private final PostAppealMapper postAppealMapper;
     private final PostMapper postMapper;
     private final com.hkuer.hkuer.moderation.PostModerationService moderation;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private MeshFeedCacheService feedCache;
 
     @Override
     @Transactional
@@ -148,19 +150,24 @@ public class PostAppealServiceImpl implements PostAppealService {
         LocalDateTime now = LocalDateTime.now();
 
         if (request.getPass()) {
-            // 通过：将帖子状态更新为 1（正常发布），申诉状态更新为 1（通过）
+            // 先用 CAS 锁定待处理申诉（status=0），避免并发覆盖已生效裁决
+            LambdaUpdateWrapper<PostAppeal> appealUpdateWrapper = new LambdaUpdateWrapper<>();
+            appealUpdateWrapper.eq(PostAppeal::getId, request.getAppealId())
+                    .eq(PostAppeal::getStatus, 0)
+                    .set(PostAppeal::getStatus, 1) // 1-通过
+                    .set(PostAppeal::getHandleTime, now);
+
+            if (postAppealMapper.update(null, appealUpdateWrapper) != 1) {
+                return Result.error("409", "该申诉已被其他管理员处理");
+            }
+
+            // 通过：将帖子状态更新为 1（正常发布）
             LambdaUpdateWrapper<Post> postUpdateWrapper = new LambdaUpdateWrapper<>();
             postUpdateWrapper.eq(Post::getId, appeal.getPostId())
                     .set(Post::getStatus, 1); // 1-正常发布
 
             postMapper.update(null, postUpdateWrapper);
-
-            LambdaUpdateWrapper<PostAppeal> appealUpdateWrapper = new LambdaUpdateWrapper<>();
-            appealUpdateWrapper.eq(PostAppeal::getId, request.getAppealId())
-                    .set(PostAppeal::getStatus, 1) // 1-通过
-                    .set(PostAppeal::getHandleTime, now);
-
-            postAppealMapper.update(null, appealUpdateWrapper);
+            if (feedCache != null) feedCache.evictPost(appeal.getPostId(), null);
 
             log.info("管理员 {} 审核通过申诉 {}，帖子 {} 已恢复为正常状态", adminId, request.getAppealId(), appeal.getPostId());
 
@@ -170,11 +177,14 @@ public class PostAppealServiceImpl implements PostAppealService {
             // 驳回：帖子状态保持为 3 不变，申诉状态更新为 2（驳回），记录驳回原因
             LambdaUpdateWrapper<PostAppeal> appealUpdateWrapper = new LambdaUpdateWrapper<>();
             appealUpdateWrapper.eq(PostAppeal::getId, request.getAppealId())
+                    .eq(PostAppeal::getStatus, 0)
                     .set(PostAppeal::getStatus, 2) // 2-驳回
                     .set(PostAppeal::getAdminReply, request.getReply().trim())
                     .set(PostAppeal::getHandleTime, now);
 
-            postAppealMapper.update(null, appealUpdateWrapper);
+            if (postAppealMapper.update(null, appealUpdateWrapper) != 1) {
+                return Result.error("409", "该申诉已被其他管理员处理");
+            }
 
             log.info("管理员 {} 驳回了申诉 {}，驳回原因: {}", adminId, request.getAppealId(), request.getReply());
 

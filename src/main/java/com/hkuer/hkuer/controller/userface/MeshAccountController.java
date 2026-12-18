@@ -13,6 +13,9 @@ public class MeshAccountController {
  @RateLimit(key = "code:reset:email", capacity = 3, refillTokens = 3, refillPeriodSeconds = 600,
          dimension = RateLimit.Dimension.PARAM, param = "#r?.email")
  @PostMapping("/public/password/code")public Result resetCode(@RequestBody CodeRequest r){service.send(r.email(),false);return Result.success("如果邮箱已注册，验证码将发送到该邮箱");}
+ @RateLimit(key = "pwd:reset:ip", capacity = 10, refillTokens = 10)
+ @RateLimit(key = "pwd:reset:email", capacity = 5, refillTokens = 5, refillPeriodSeconds = 600,
+         dimension = RateLimit.Dimension.PARAM, param = "#r?.email")
  @PostMapping("/public/password/reset")public Result reset(@RequestBody CodeRequest r){service.reset(r.email(),r.code(),r.password());return Result.success();}
  @RateLimit(key = "code:hku:user", capacity = 5, refillTokens = 5, dimension = RateLimit.Dimension.USER)
  @RateLimit(key = "code:hku:email", capacity = 3, refillTokens = 3, refillPeriodSeconds = 600,

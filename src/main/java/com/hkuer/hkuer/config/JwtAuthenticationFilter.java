@@ -18,6 +18,8 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import org.springframework.web.util.UriUtils;
 
 /** Establishes request identity only from a verified, active access session. */
 @Component
@@ -65,7 +67,11 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 return;
             }
 
-            String requestPath = request.getRequestURI().substring(request.getContextPath().length());
+            String requestPath = normalizeRequestPath(request);
+            if (requestPath == null) {
+                writeError(response, 400, "非法请求路径");
+                return;
+            }
             // Hide the disabled route even from callers without a session.
             if ("GET".equals(request.getMethod()) && "/user/token-info".equals(requestPath) && !debugTokenInfoEnabled) {
                 writeError(response, 404, "Not Found");
@@ -115,11 +121,33 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         return false;
     }
 
+    private String normalizeRequestPath(HttpServletRequest request) {
+        String uri = request.getRequestURI();
+        String ctx = request.getContextPath();
+        String raw = (ctx != null && !ctx.isEmpty() && uri.startsWith(ctx)) ? uri.substring(ctx.length()) : uri;
+        String decoded;
+        try {
+            decoded = UriUtils.decode(raw, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+        StringBuilder normalized = new StringBuilder(decoded.length());
+        for (String segment : decoded.split("/")) {
+            if (segment.isEmpty() || ".".equals(segment)) continue;
+            if ("..".equals(segment)) return null;
+            int semi = segment.indexOf(';');
+            String clean = semi >= 0 ? segment.substring(0, semi) : segment;
+            if (clean.isEmpty()) continue;
+            normalized.append('/').append(clean);
+        }
+        return normalized.length() == 0 ? "/" : normalized.toString();
+    }
+
     /**
      * 检查是否为管理员接口路径（以 /console 开头）
      */
     private boolean isAdminPath(String path) {
-        return path != null && path.startsWith("/console");
+        return path != null && ("/console".equals(path) || path.startsWith("/console/"));
     }
 
     /**

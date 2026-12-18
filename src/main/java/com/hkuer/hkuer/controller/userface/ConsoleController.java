@@ -11,12 +11,14 @@ import com.hkuer.hkuer.service.userface.PostService;
 import com.hkuer.hkuer.service.userface.ReportService;
 import com.hkuer.hkuer.service.userface.UserService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.*;
 
 /**
  * 后台管理接口控制器
  * 所有接口以 /console 开头
  */
+@Slf4j
 @RestController
 @RequestMapping("/console")
 @RequiredArgsConstructor
@@ -58,9 +60,12 @@ public class ConsoleController {
             @RequestParam(required = false) String email,
             @RequestParam(required = false) String nickname) {
         try {
-            return Result.success(userService.getAllUsers(page, size, email, nickname));
+            int safePage = Math.max(1, page == null ? 1 : page);
+            int safeSize = Math.max(1, Math.min(50, size == null ? 10 : size));
+            return Result.success(userService.getAllUsers(safePage, safeSize, email, nickname));
         } catch (Exception e) {
-            return Result.error("500", "获取用户列表失败: " + e.getMessage());
+            log.error("获取用户列表失败", e);
+            return Result.error("500", "获取用户列表失败");
         }
     }
 
@@ -79,9 +84,12 @@ public class ConsoleController {
             @RequestParam(required = false) String email,
             @RequestParam(required = false) String nickname) {
         try {
-            return Result.success(userService.getAllUsersIncludingAdmin(page, size, email, nickname));
+            int safePage = Math.max(1, page == null ? 1 : page);
+            int safeSize = Math.max(1, Math.min(50, size == null ? 10 : size));
+            return Result.success(userService.getAllUsersIncludingAdmin(safePage, safeSize, email, nickname));
         } catch (Exception e) {
-            return Result.error("500", "获取用户列表失败: " + e.getMessage());
+            log.error("获取全量用户列表失败", e);
+            return Result.error("500", "获取用户列表失败");
         }
     }
 
@@ -161,9 +169,12 @@ public class ConsoleController {
             @RequestParam(defaultValue = "1") Integer page,
             @RequestParam(defaultValue = "10") Integer size) {
         try {
-            return Result.success(reportService.getPendingReports(page, size));
+            int safePage = Math.max(1, page == null ? 1 : page);
+            int safeSize = Math.max(1, Math.min(50, size == null ? 10 : size));
+            return Result.success(reportService.getPendingReports(safePage, safeSize));
         } catch (Exception e) {
-            return Result.error("500", "获取待处理举报列表失败: " + e.getMessage());
+            log.error("获取待处理举报列表失败", e);
+            return Result.error("500", "获取待处理举报列表失败");
         }
     }
 
@@ -223,7 +234,8 @@ public class ConsoleController {
         try {
             return Result.success(muteService.getMutedUsers());
         } catch (Exception e) {
-            return Result.error("500", "获取被禁言用户列表失败: " + e.getMessage());
+            log.error("获取被禁言用户列表失败", e);
+            return Result.error("500", "获取被禁言用户列表失败");
         }
     }
 
@@ -283,7 +295,8 @@ public class ConsoleController {
         try {
             return Result.success(banService.getBannedUsers());
         } catch (Exception e) {
-            return Result.error("500", "获取被封号用户列表失败: " + e.getMessage());
+            log.error("获取被封号用户列表失败", e);
+            return Result.error("500", "获取被封号用户列表失败");
         }
     }
 

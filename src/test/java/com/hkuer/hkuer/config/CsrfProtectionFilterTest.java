@@ -140,7 +140,7 @@ class CsrfProtectionFilterTest {
     }
 
     private void verifyRegisteredFilters(String origin, int status) throws Exception {
-        WebConfig web = new WebConfig(null, mock(JwtAuthenticationFilter.class), filter, origins);
+        WebConfig web = new WebConfig(null, null, mock(JwtAuthenticationFilter.class), filter, origins);
         assertThat(web.corsFilter().getOrder()).isLessThan(web.csrfFilter().getOrder());
         assertThat(web.csrfFilter().getOrder()).isLessThan(web.jwtFilter().getOrder());
         web.corsFilter().getFilter().doFilter(request, response, (req, res) -> {

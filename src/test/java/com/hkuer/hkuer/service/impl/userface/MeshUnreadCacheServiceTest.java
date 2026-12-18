@@ -51,13 +51,12 @@ class MeshUnreadCacheServiceTest {
         when(mapper.unreadNotificationCounts("me")).thenReturn(Map.of(
                 "systemUnread",BigDecimal.valueOf(4),"noticeUnread",BigDecimal.valueOf(3)));
         assertEquals(COUNTS,service.unread());
-        verify(hash).putAll(KEY,FIELDS);
-        verify(redis).expire(KEY,Duration.ofMinutes(5));
+        verify(redis).execute(any(), eq(java.util.List.of(KEY)), eq("2"), eq("3"), eq("4"), eq("300"));
     }
 
     @Test void redisFailuresAndPartialHashesFallBackToLoader() {
         when(hash.entries(KEY)).thenReturn(Map.of("chat","8")).thenThrow(new IllegalStateException());
-        doThrow(new IllegalStateException()).when(hash).putAll(eq(KEY),anyMap());
+        doThrow(new IllegalStateException()).when(redis).execute(any(), anyList(), any(), any(), any(), any());
         for (int i=0; i<2; i++) {
             assertEquals(COUNTS,cache.getOrLoad("me",() -> Map.of("chat",2L,"notice",3L,"system",4L)));
         }

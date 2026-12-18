@@ -75,12 +75,15 @@ public class RateLimitAspect {
         if (!(RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attributes)) return "unknown";
         HttpServletRequest request = attributes.getRequest();
         if (trustProxy) {
-            String forwarded = request.getHeader("X-Forwarded-For");
-            if (forwarded != null) {
-                for (String ip : forwarded.split(",")) if (!ip.isBlank()) return ip.trim();
-            }
             String realIp = request.getHeader("X-Real-IP");
             if (StringUtils.hasText(realIp)) return realIp.trim();
+            String forwarded = request.getHeader("X-Forwarded-For");
+            if (forwarded != null) {
+                String[] parts = forwarded.split(",");
+                for (int i = parts.length - 1; i >= 0; i--) {
+                    if (!parts[i].isBlank()) return parts[i].trim();
+                }
+            }
         }
         return request.getRemoteAddr();
     }

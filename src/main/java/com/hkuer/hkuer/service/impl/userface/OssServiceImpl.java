@@ -71,6 +71,8 @@ public class OssServiceImpl implements OssService {
             }
         } else if (!ALLOWED_EXTENSIONS.contains(extension)) {
             throw new BusinessException("400", "仅支持上传 jpg/png/gif/webp 格式的图片");
+        } else {
+            validateImageContent(file, extension);
         }
 
         // 4. 生成存储路径：module/yyyy/MM/dd/uuid.ext
@@ -88,7 +90,7 @@ public class OssServiceImpl implements OssService {
             });
             ossClient.putObject(ossConfig.getBucketName(), objectKey, inputStream, metadata);
         } catch (Exception e) {
-            throw new BusinessException("500", "文件上传失败：" + e.getMessage());
+            throw new BusinessException("500", "文件上传失败，请稍后重试");
         }
 
         // 6. 拼接并返回完整的 HTTPS 访问链接
@@ -135,6 +137,41 @@ public class OssServiceImpl implements OssService {
 
     @Override public boolean isManagedUrl(String url) {
         return OssService.super.isManagedUrl(url) || (url != null && url.startsWith(objectUrlPrefix()));
+    }
+
+    private void validateImageContent(MultipartFile file, String extension) {
+        byte[] header;
+        try (InputStream in = file.getInputStream()) {
+            header = in.readNBytes(12);
+        } catch (java.io.IOException e) {
+            throw new BusinessException("400", "无法读取图片文件");
+        }
+        boolean magicOk = switch (extension) {
+            case "jpg", "jpeg" -> header.length >= 3
+                    && (header[0] & 0xFF) == 0xFF && (header[1] & 0xFF) == 0xD8 && (header[2] & 0xFF) == 0xFF;
+            case "png" -> header.length >= 8
+                    && (header[0] & 0xFF) == 0x89 && header[1] == 'P' && header[2] == 'N' && header[3] == 'G'
+                    && header[4] == 0x0D && header[5] == 0x0A && header[6] == 0x1A && header[7] == 0x0A;
+            case "gif" -> header.length >= 6
+                    && header[0] == 'G' && header[1] == 'I' && header[2] == 'F' && header[3] == '8'
+                    && (header[4] == '7' || header[4] == '9') && header[5] == 'a';
+            case "webp" -> header.length >= 12
+                    && header[0] == 'R' && header[1] == 'I' && header[2] == 'F' && header[3] == 'F'
+                    && header[8] == 'W' && header[9] == 'E' && header[10] == 'B' && header[11] == 'P';
+            default -> false;
+        };
+        if (!magicOk) {
+            throw new BusinessException("400", "图片文件内容与格式不匹配");
+        }
+        if (!"webp".equals(extension)) {
+            try (InputStream in = file.getInputStream()) {
+                if (javax.imageio.ImageIO.read(in) == null) {
+                    throw new BusinessException("400", "无效的图片文件");
+                }
+            } catch (java.io.IOException e) {
+                throw new BusinessException("400", "无效的图片文件");
+            }
+        }
     }
 
     /**

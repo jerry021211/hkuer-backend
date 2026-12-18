@@ -58,11 +58,17 @@ public class AliyunTranslationServiceImpl implements AliyunTranslationService {
      * 翻译核心方法
      * 修改返回值类型为 Result
      */
+    private static final int MAX_SOURCE_TEXT_LENGTH = 5000;
+    private static final java.util.Set<String> ALLOWED_TARGET_LANGS = java.util.Set.of("en", "zh", "zh-tw", "ja", "ko", "fr", "de", "es");
+
     @Override
     public Result translate(String sourceText, String targetLang) {
         // 1. 参数校验
         if (sourceText == null || sourceText.trim().isEmpty()) {
             return Result.error("400", "翻译内容不能为空");
+        }
+        if (sourceText.length() > MAX_SOURCE_TEXT_LENGTH) {
+            return Result.error("400", "翻译内容不能超过 5000 字");
         }
         if (targetLang == null || targetLang.isEmpty() || "auto".equals(targetLang)) {
             if (containsChinese(sourceText)) {
@@ -71,6 +77,11 @@ public class AliyunTranslationServiceImpl implements AliyunTranslationService {
             } else {
                 // 原文没中文 -> 译成中文
                 targetLang = "zh";
+            }
+        } else {
+            targetLang = targetLang.trim().toLowerCase(java.util.Locale.ROOT);
+            if (!ALLOWED_TARGET_LANGS.contains(targetLang)) {
+                return Result.error("400", "不支持的目标语言");
             }
         }
 
