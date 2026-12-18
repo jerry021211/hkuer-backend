@@ -240,13 +240,13 @@ public class UserServiceImpl implements UserService {
         }
 
         // 发送邮件
-        String subject = "HKUER 注册验证码";
+        String subject = "HKUloop 注册验证码";
         String content = String.format(
                 "<div style='font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;'>" +
-                        "<h2 style='color: #333;'>欢迎注册 HKUER</h2>" +
-                        "<p style='color: #666; font-size: 16px;'>您的注册验证码是：</p>" +
-                        "<div style='background-color: #f5f5f5; padding: 20px; text-align: center; margin: 20px 0;'>" +
-                        "<span style='font-size: 32px; font-weight: bold; color: #007bff; letter-spacing: 5px;'>%s</span>"
+                        "<h2 style='color: #18181B;'>欢迎注册 HKUloop</h2>" +
+                        "<p style='color: #52525B; font-size: 16px;'>您的注册验证码是：</p>" +
+                        "<div style='background-color: #F6F7F8; padding: 20px; text-align: center; margin: 20px 0; border-radius: 8px;'>" +
+                        "<span style='font-size: 32px; font-weight: bold; color: #0B7A5C; letter-spacing: 5px;'>%s</span>"
                         +
                         "</div>" +
                         "<p style='color: #999; font-size: 14px;'>验证码有效期为6分钟，请勿泄露给他人。</p>" +

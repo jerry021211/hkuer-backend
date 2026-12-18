@@ -1,0 +1,52 @@
+# HKUloop Production Configuration Template
+# Copy to /etc/hkuloop/application-prod.properties (chmod 600) and fill in real credentials.
+# Never commit real secrets to Git.
+
+# --- Database (MySQL 8) ---
+spring.datasource.url=jdbc:mysql://127.0.0.1:3306/hkuloop_prod?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Hong_Kong
+spring.datasource.username=hkuloop
+spring.datasource.password=REPLACE_WITH_STRONG_DB_PASSWORD
+
+# --- Redis ---
+spring.data.redis.host=127.0.0.1
+spring.data.redis.port=6379
+spring.data.redis.password=REPLACE_WITH_STRONG_REDIS_PASSWORD
+spring.data.redis.database=0
+
+# --- RabbitMQ (set mesh.messaging-enabled=false & mesh.local-outbox=true on 2GB RAM hosts) ---
+spring.rabbitmq.host=127.0.0.1
+spring.rabbitmq.port=5672
+spring.rabbitmq.username=hkuloop
+spring.rabbitmq.password=REPLACE_WITH_STRONG_MQ_PASSWORD
+mesh.messaging-enabled=true
+mesh.local-outbox=false
+
+# --- Auth & Security ---
+# Generate with: openssl rand -base64 48
+jwt.secret=REPLACE_WITH_AT_LEAST_32_BYTE_RANDOM_SECRET
+security.allowed-origins=https://hkuloop.com,https://www.hkuloop.com
+jwt.cookie.secure=true
+jwt.cookie.refresh-path=/java/user
+rate-limit.trust-proxy=true
+
+# --- Aliyun Cloud Services (OSS / DirectMail / Content Security / MT) ---
+aliyun.accessKeyId=REPLACE_WITH_ALIYUN_KEY_ID
+aliyun.accessKeySecret=REPLACE_WITH_ALIYUN_KEY_SECRET
+aliyun.oss.endpoint=oss-cn-hongkong.aliyuncs.com
+aliyun.oss.bucketName=REPLACE_WITH_OSS_BUCKET
+aliyun.mail.regionId=cn-hongkong
+aliyun.mail.accountName=noreply@hkuloop.com
+aliyun.mail.fromAlias=HKUloop
+aliyun.green.endpoint=green-cip.cn-shanghai.aliyuncs.com
+aliyun.mt.endpoint=mt.cn-hangzhou.aliyuncs.com
+
+# --- Payment (Optional; leave disabled if paid features are not used) ---
+pay.mzf.api-url=https://REPLACE_WITH_PAY_API_URL
+pay.mzf.pid=REPLACE_WITH_PAY_PID
+pay.mzf.key=REPLACE_WITH_PAY_KEY
+pay.mzf.notify-url=https://hkuloop.com/java/api/pay/notify
+pay.mzf.return-url=https://hkuloop.com/user/pay-success
+
+# --- Logging & Cleanup ---
+mesh.attachment-cleanup-enabled=true
+mesh.moderation.log-dir=/var/log/hkuloop

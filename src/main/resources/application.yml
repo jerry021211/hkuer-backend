@@ -10,7 +10,7 @@ spring:
   profiles:
     active: mesh
   config:
-    import: "file:${HKUER_LOCAL_CONFIG:.local/mesh/application-local.properties}"
+    import: "optional:file:${HKUER_LOCAL_CONFIG:.local/mesh/application-local.properties}"
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
     hikari:
@@ -110,7 +110,21 @@ spring:
   config:
     activate:
       on-profile: prod
+    import: "optional:file:${HKULOOP_CONFIG:/etc/hkuloop/application-prod.properties}"
+server:
+  port: ${SERVER_PORT:9091}
+  address: 127.0.0.1
+  forward-headers-strategy: native
 jwt:
   cookie:
     secure: true
-    refresh-path: ${JWT_REFRESH_COOKIE_PATH:/hkuers/java/user}
+    refresh-path: ${JWT_REFRESH_COOKIE_PATH:/java/user}
+security:
+  allowed-origins: ${SECURITY_ALLOWED_ORIGINS:https://hkuloop.com,https://www.hkuloop.com}
+rate-limit:
+  trust-proxy: true
+mesh:
+  redis-prefix: ${MESH_REDIS_PREFIX:hkuloop:prod:}
+  attachment-cleanup-enabled: true
+  moderation:
+    log-dir: ${HKULOOP_LOG_DIR:/var/log/hkuloop}
